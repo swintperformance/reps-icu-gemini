@@ -1,0 +1,22 @@
+# reps.icu
+- [x] Auto-populate % of 1RM working weights across all exercises (including RDL/aliases) with 1RM vs. manual indicator.
+- [x] Add selectable 3, 4, 5, or 6 week mesocycle block lengths (default 4) and mesocycle zoom with boundary messages.
+- [x] Pass 1: finish athlete editing, 5/2.5 weight rounding, normalized max lookup, and workout/program-day builders; test calendar isolation.
+- [x] Pass 1: add account entry/exit and explicit demo controls for the sample preview; real authentication remains tracked below.
+- [x] Build coach dashboard, athlete profiles, calendar, libraries, and structured program builder (sample-data preview).
+- [x] Build athlete workout completion and bodyweight tracking (sample-data preview).
+- [x] Test template isolation, missing-max weights, age, and program assignment; verify preview flows and mobile layouts.
+- [x] Generate an unapplied reference schema with coach/athlete RLS and separately secured roles; adapt and validate against the existing database after connection.
+- [x] Connect the user's existing database and implement sign-in, sign-up, password reset, separate `user_roles`, and RLS on all tables.
+- [x] Inspect and reuse the existing profiles table for profile storage and signup integration without creating a duplicate.
+## Pass 2
+- [x] Integrate the supplied updated strengthWorkload.ts and verify its formulas and daily data mapping.
+- [x] Add continuous-total-clock work/rest timers.
+- [x] Link workout, microcycle, and mesocycle views with neighboring weeks.
+- [x] Add planned/completed mechanical and metabolic stress graphs and optional personal thresholds.
+- [x] Verify Pass 2 flows and preserve Pass 1 tests.
+- [x] Build dark Fitness / Fatigue / Form charts with completed/projected lines and Form zones.
+- [x] Verify 42-day Metabolic / 88-day Mechanical defaults and coach-controlled athlete visibility (>1.5 days/week over trailing 42 days).
+- [x] Implement continuous unpausable session clock, sequential active-round locking with revisitable completed sets, contextual block-round/exercise/no-interval controls (with multi-exercise circuit support and timeout auto-check), and actual-rest metabolic density tracking.
+- [x] Redesign and verify the mobile-first iPhone workout player: pinned dark timer, active block banners, video-search thumbnails, thumb-friendly Weight/Reps and Time rows, dimmed future blocks, and 30-second transition rest; all 64 tests pass and entered values/completion read back in the preview.
+- [x] Add Pre-Workout Overview screen with sticky projected duration + Start Workout header, full-contrast vertical block overview, and horizontal snap-scroll mesocycle progression cards.
