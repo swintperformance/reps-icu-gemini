@@ -4,7 +4,8 @@ import { ArrowRight, CheckCircle2, Dumbbell, LogOut, ShieldCheck, UserCheck } fr
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/components/auth-context';
 import { supabase } from '@/integrations/supabase/client';
-import { resolvePostAuthPath, validateAuthForm, type AppRole } from '@/lib/auth';
+import { resolvePostAuthPath, roleDisplayLabel, validateAuthForm, type AppRole } from '@/lib/auth';
+import { friendlyAuthError } from '@/lib/supabase-errors';
 import { pageHead } from '@/lib/page-head';
 
 export const Route = createFileRoute('/auth')({
@@ -22,7 +23,7 @@ function AccountPage() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<AppRole>('coach');
+  const [role, setRole] = useState<Exclude<AppRole, 'both'>>('coach');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -51,7 +52,7 @@ function AccountPage() {
           redirectTo: `${window.location.origin}/reset-password`,
         });
         if (resetError) {
-          setError(resetError.message);
+          setError(friendlyAuthError('forgot', resetError));
         } else {
           setMessage('Password reset instructions have been sent if an account exists for that email.');
         }
@@ -68,7 +69,7 @@ function AccountPage() {
           },
         });
         if (signUpError) {
-          setError(signUpError.message);
+          setError(friendlyAuthError('signup', signUpError));
           return;
         }
         if (!data.session) {
@@ -87,12 +88,14 @@ function AccountPage() {
         password,
       });
       if (signInError) {
-        setError(signInError.message);
+        setError(friendlyAuthError('signin', signInError));
         return;
       }
       const loaded = await auth.refreshProfile();
       const target = resolvePostAuthPath(loaded?.role ?? 'athlete', search.redirect);
       await navigate({ to: target });
+    } catch (err) {
+      setError(friendlyAuthError(mode, err));
     } finally {
       setSubmitting(false);
     }
@@ -109,7 +112,7 @@ function AccountPage() {
             <h1 className="text-2xl font-bold">Signed in as {auth.profile.fullName}</h1>
             <p className="text-sm text-muted-foreground mt-2">{auth.profile.email}</p>
             <p className="text-xs font-medium text-foreground mt-3 uppercase tracking-wide">
-              {auth.profile.role === 'coach' ? 'Coach account' : 'Athlete account'}
+              {roleDisplayLabel(auth.profile.role)} account
             </p>
           </section>
           <Button className="w-full" asChild>
@@ -160,7 +163,7 @@ function AccountPage() {
             <>
               <div className="field">
                 <label htmlFor="auth-full-name">Full name</label>
-                <input id="auth-full-name" className="input" type="text" autoComplete="name" placeholder="Jordan Taylor" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+                <input suppressHydrationWarning id="auth-full-name" className="input" type="text" autoComplete="name" placeholder="Jordan Taylor" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
               </div>
               <fieldset className="space-y-2">
                 <legend className="text-xs font-semibold text-foreground">Account type</legend>
@@ -180,7 +183,7 @@ function AccountPage() {
 
           <div className="field">
             <label htmlFor="auth-email">Email</label>
-            <input id="auth-email" className="input" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <input suppressHydrationWarning id="auth-email" className="input" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
           </div>
 
           {mode !== 'forgot' && (
@@ -193,7 +196,7 @@ function AccountPage() {
                   </button>
                 )}
               </div>
-              <input id="auth-password" className="input" type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} placeholder={mode === 'signup' ? 'At least 6 characters' : 'Your password'} value={password} onChange={(e) => setPassword(e.target.value)} required />
+              <input suppressHydrationWarning id="auth-password" className="input" type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} placeholder={mode === 'signup' ? 'At least 6 characters' : 'Your password'} value={password} onChange={(e) => setPassword(e.target.value)} required />
             </div>
           )}
 
@@ -213,15 +216,6 @@ function AccountPage() {
             </Button>
           )}
         </form>
-
-        <div className="border-t border-border mt-8 pt-6">
-          <p className="text-xs text-muted-foreground mb-3">
-            Sample demo data stays separate from signed-in accounts.
-          </p>
-          <Button variant="outline" className="w-full" asChild>
-            <Link to="/">Browse sample-data demo<ArrowRight /></Link>
-          </Button>
-        </div>
       </div>
     </main>
   );

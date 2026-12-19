@@ -4,24 +4,27 @@ import { Play, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { SessionBlocks } from '@/components/session-blocks';
-import { estimateWorkoutSeconds, formatProjectedDuration, sessionSteps } from '@/lib/session-timer';
+import { estimateWorkoutSeconds, formatProjectedDuration, sessionClock, sessionSteps } from '@/lib/session-timer';
 import { mesocycleProgressionCards } from '@/lib/workout-zoom';
-import type { Athlete, Scheduled } from '@/lib/training';
+import type { Athlete, Exercise, Scheduled } from '@/lib/training';
 
 type PreWorkoutOverviewProps = {
   workout: Scheduled;
   athlete: Athlete | undefined;
+  exercises?: Exercise[];
   sessions: Scheduled[];
   onStart: () => void;
+  onStartOver?: () => void;
   onClose: () => void;
 };
 
-export function PreWorkoutOverview({ workout, athlete, sessions, onStart, onClose }: PreWorkoutOverviewProps) {
+export function PreWorkoutOverview({ workout, athlete, exercises = [], sessions, onStart, onStartOver, onClose }: PreWorkoutOverviewProps) {
   const cards = mesocycleProgressionCards(workout, sessions);
   const selectedIndex = Math.max(0, cards.findIndex(c => c.isSelected));
   const [focusedIndex, setFocusedIndex] = useState(selectedIndex);
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const projected = formatProjectedDuration(estimateWorkoutSeconds(workout));
+  const isInProgress = !workout.completed && (workout.status === 'in_progress' || Boolean(workout.savedTimer));
 
   useEffect(() => {
     setFocusedIndex(selectedIndex);
@@ -30,7 +33,7 @@ export function PreWorkoutOverview({ workout, athlete, sessions, onStart, onClos
     const card = carousel.children[selectedIndex] as HTMLElement | undefined;
     if (!card) return;
     const left = Math.max(0, card.offsetLeft - (carousel.clientWidth - card.clientWidth) / 2);
-    carousel.scrollTo({ left, behavior: 'auto' });
+    if (typeof carousel.scrollTo === 'function') carousel.scrollTo({ left, behavior: 'auto' });
   }, [workout.id, selectedIndex]);
 
   const scrollToWeek = (index: number) => {
@@ -39,7 +42,7 @@ export function PreWorkoutOverview({ workout, athlete, sessions, onStart, onClos
     const card = carousel?.children[index] as HTMLElement | undefined;
     if (!carousel || !card) return;
     const left = Math.max(0, card.offsetLeft - (carousel.clientWidth - card.clientWidth) / 2);
-    carousel.scrollTo({ left, behavior: 'smooth' });
+    if (typeof carousel.scrollTo === 'function') carousel.scrollTo({ left, behavior: 'smooth' });
   };
 
   const handleCarouselScroll = () => {
@@ -76,13 +79,23 @@ export function PreWorkoutOverview({ workout, athlete, sessions, onStart, onClos
 
         <div className="preworkout-action-row">
           <div className="preworkout-length">
-            <span className="timer-label">Projected length</span>
+            <span className="timer-label">{isInProgress ? 'In progress' : 'Projected length'}</span>
             <strong className="preworkout-duration" data-testid="projected-duration">{projected}</strong>
+            {isInProgress && workout.sessionSeconds !== undefined && (
+              <span className="preworkout-elapsed-note">Elapsed {sessionClock(workout.sessionSeconds)}</span>
+            )}
           </div>
-          <Button type="button" className="preworkout-start-btn" onClick={onStart}>
-            <Play size={16} fill="currentColor" />
-            Start Workout
-          </Button>
+          <div className="preworkout-start-actions">
+            {isInProgress && onStartOver && (
+              <Button type="button" variant="ghost" className="preworkout-restart-btn" onClick={onStartOver}>
+                Start Over
+              </Button>
+            )}
+            <Button type="button" className="preworkout-start-btn" onClick={onStart}>
+              <Play size={16} fill="currentColor" />
+              {isInProgress ? 'Resume Workout' : 'Start Workout'}
+            </Button>
+          </div>
         </div>
 
         {cards.length > 1 && (
@@ -136,6 +149,7 @@ export function PreWorkoutOverview({ workout, athlete, sessions, onStart, onClos
                   mode="overview"
                   workout={cardSession}
                   athlete={athlete}
+                  exercises={exercises}
                   steps={cardSteps}
                   activeStepIndex={0}
                   onChangeWorkout={() => {}}

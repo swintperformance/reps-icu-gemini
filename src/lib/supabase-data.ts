@@ -1,0 +1,457 @@
+import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
+import { calculateWorkload } from "./strength-workload-adapter";
+import { friendlySupabaseError } from "./supabase-errors";
+import {
+  formatDaySlot,
+  isUuid,
+  mapExerciseToSupabasePayload,
+  mapMaxReviewQueueRow,
+  mapProfileRowToAthlete,
+  mapProgramRowsToPrograms,
+  mapScheduledWorkoutRow,
+  mapSupabaseExerciseRow,
+  mapWorkoutLibraryRow,
+  serializeFlagReason,
+  type SupabaseExerciseRow,
+  type SupabaseMaxReviewQueueRow,
+  type SupabaseProfileRow,
+  type SupabaseProgramTemplateDayRow,
+  type SupabaseProgramTemplateRow,
+  type SupabaseScheduledWorkoutRow,
+  type SupabaseWorkoutLibraryRow,
+} from "./supabase-mappers";
+import type {
+  Athlete,
+  Exercise,
+  PendingOneRmReview,
+  Program,
+  Scheduled,
+  Workout,
+} from "./training";
+
+// Untyped PostgREST table handle for live columns/tables that are newer than types.ts.
+// Keeps auto-generated Supabase client/types untouched while preserving strict TypeScript interfaces above.
+function restTable(name: string) {
+  return (supabase as unknown as { from: (table: string) => ReturnType<typeof supabase.from> }).from(
+    name,
+  );
+}
+
+export interface LoadedWorkspaceData {
+  athletes: Athlete[];
+  exercises: Exercise[];
+  programs: Program[];
+  workouts: Workout[];
+  scheduled: Scheduled[];
+  bodyweights: { athleteId: string; date: string; weight: number; unit: string }[];
+  pendingOneRmReviews: PendingOneRmReview[];
+  errors: string[];
+}
+
+export async function loadSupabaseWorkspace(params: {
+  userId: string;
+  isCoachCapable: boolean;
+  fallbackSelfAthlete: Athlete;
+}): Promise<LoadedWorkspaceData> {
+  const { userId, isCoachCapable, fallbackSelfAthlete } = params;
+  const errors: string[] = [];
+
+  const [
+    profilesRes,
+    maxesRes,
+    bwRes,
+    exercisesRes,
+    programsRes,
+    programDaysRes,
+    workoutsRes,
+    scheduledRes,
+    reviewsRes,
+  ] = await Promise.all([
+    supabase.from("profiles").select("*").order("created_at", { ascending: true }),
+    supabase.from("athlete_maxes").select("athlete_id, exercise_name, one_rm, unit"),
+    supabase
+      .from("bodyweight_logs")
+      .select("athlete_id, bodyweight, unit, recorded_at")
+      .order("recorded_at", { ascending: false })
+      .limit(200),
+    restTable("exercises").select("*").order("name", { ascending: true }),
+    isCoachCapable
+      ? supabase.from("program_templates").select("*").order("created_at", { ascending: false })
+      : Promise.resolve({ data: [] as SupabaseProgramTemplateRow[], error: null }),
+    isCoachCapable
+      ? supabase.from("program_template_days").select("*")
+      : Promise.resolve({ data: [] as SupabaseProgramTemplateDayRow[], error: null }),
+    isCoachCapable
+      ? supabase.from("workout_library").select("*").order("created_at", { ascending: false })
+      : Promise.resolve({ data: [] as SupabaseWorkoutLibraryRow[], error: null }),
+    restTable("scheduled_workouts").select("*").order("scheduled_date", { ascending: true }),
+    restTable("max_review_queue").select("*").order("created_at", { ascending: false }),
+  ]);
+
+  if (profilesRes.error) errors.push(friendlySupabaseError("load athlete profiles", profilesRes.error));
+  if (maxesRes.error) errors.push(friendlySupabaseError("load saved 1RM maxes", maxesRes.error));
+  if (bwRes.error) errors.push(friendlySupabaseError("load bodyweight history", bwRes.error));
+  if (exercisesRes.error) errors.push(friendlySupabaseError("load the exercise library", exercisesRes.error));
+  if (programsRes.error) errors.push(friendlySupabaseError("load your programs", programsRes.error));
+  if (programDaysRes.error) errors.push(friendlySupabaseError("load program days", programDaysRes.error));
+  if (workoutsRes.error) errors.push(friendlySupabaseError("load your workout library", workoutsRes.error));
+  if (scheduledRes.error) errors.push(friendlySupabaseError("load scheduled workouts", scheduledRes.error));
+  if (reviewsRes.error) errors.push(friendlySupabaseError("load pending 1RM reviews", reviewsRes.error));
+
+  const maxByAthlete: Record<string, Record<string, number>> = {};
+  for (const row of maxesRes.data ?? []) {
+    if (row.one_rm === null || row.one_rm === undefined) continue;
+    const bucket = (maxByAthlete[row.athlete_id] ??= {});
+    bucket[row.exercise_name] = Number(row.one_rm);
+  }
+
+  const programs = mapProgramRowsToPrograms(
+    (programsRes.data ?? []) as SupabaseProgramTemplateRow[],
+    (programDaysRes.data ?? []) as SupabaseProgramTemplateDayRow[],
+  );
+  const programNameById = new Map(programs.map((p) => [p.id, p.name]));
+
+  const scheduledRows = (scheduledRes.data ?? []) as unknown as SupabaseScheduledWorkoutRow[];
+  const latestProgramByAthlete = new Map<string, string>();
+  for (const row of scheduledRows) {
+    if (row.source_program_id && programNameById.has(row.source_program_id)) {
+      latestProgramByAthlete.set(row.athlete_id, programNameById.get(row.source_program_id)!);
+    }
+  }
+
+  const profileRows = (profilesRes.data ?? []) as unknown as SupabaseProfileRow[];
+  const athletes = profileRows.length
+    ? profileRows.map((row) =>
+        mapProfileRowToAthlete(
+          row,
+          maxByAthlete[row.id] ?? {},
+          latestProgramByAthlete.get(row.id) ?? "Not assigned",
+        ),
+      )
+    : [{ ...fallbackSelfAthlete, maxes: maxByAthlete[userId] ?? fallbackSelfAthlete.maxes }];
+
+  const athleteNameById = new Map(athletes.map((a) => [a.id, a.name]));
+  const exercises = ((exercisesRes.data ?? []) as unknown as SupabaseExerciseRow[]).map(
+    mapSupabaseExerciseRow,
+  );
+  const workouts = ((workoutsRes.data ?? []) as unknown as SupabaseWorkoutLibraryRow[]).map(
+    mapWorkoutLibraryRow,
+  );
+  const scheduled = scheduledRows.map((row) => mapScheduledWorkoutRow(row, programNameById));
+  const bodyweights = (bwRes.data ?? []).map((row) => ({
+    athleteId: row.athlete_id,
+    date: row.recorded_at ? row.recorded_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
+    weight: Number(row.bodyweight),
+    unit: row.unit ?? "lb",
+  }));
+  const pendingOneRmReviews = (
+    (reviewsRes.data ?? []) as unknown as SupabaseMaxReviewQueueRow[]
+  ).map((row) => mapMaxReviewQueueRow(row, athleteNameById));
+
+  return {
+    athletes,
+    exercises,
+    programs,
+    workouts,
+    scheduled,
+    bodyweights,
+    pendingOneRmReviews,
+    errors,
+  };
+}
+
+export async function upsertExerciseInSupabase(
+  ex: Exercise,
+  coachId: string,
+): Promise<{ data: Exercise | null; error: string | null }> {
+  const payload = mapExerciseToSupabasePayload(ex, coachId);
+  if (isUuid(ex.id)) {
+    const { data, error } = await restTable("exercises")
+      .update(payload as never)
+      .eq("id", ex.id)
+      .select("*")
+      .maybeSingle();
+    if (error) return { data: null, error: friendlySupabaseError("save this exercise", error) };
+    return {
+      data: data ? mapSupabaseExerciseRow(data as unknown as SupabaseExerciseRow) : ex,
+      error: null,
+    };
+  }
+  const { data, error } = await restTable("exercises")
+    .insert(payload as never)
+    .select("*")
+    .single();
+  if (error) return { data: null, error: friendlySupabaseError("save this exercise", error) };
+  return {
+    data: data ? mapSupabaseExerciseRow(data as unknown as SupabaseExerciseRow) : ex,
+    error: null,
+  };
+}
+
+export async function deleteExerciseInSupabase(id: string): Promise<{ error: string | null }> {
+  if (!isUuid(id)) return { error: null };
+  const { error } = await supabase.from("exercises").delete().eq("id", id);
+  return { error: error ? friendlySupabaseError("delete this exercise", error) : null };
+}
+
+export async function upsertAthleteMaxInSupabase(
+  athleteId: string,
+  exerciseName: string,
+  oneRm: number,
+  unit: "lb" | "kg",
+): Promise<{ error: string | null }> {
+  const { data: existing, error: readError } = await supabase
+    .from("athlete_maxes")
+    .select("id")
+    .eq("athlete_id", athleteId)
+    .eq("exercise_name", exerciseName)
+    .maybeSingle();
+  if (readError) return { error: friendlySupabaseError("check existing 1RM records", readError) };
+
+  const timestamp = new Date().toISOString();
+  if (existing?.id) {
+    const { error } = await supabase
+      .from("athlete_maxes")
+      .update({ one_rm: oneRm, unit, updated_at: timestamp })
+      .eq("id", existing.id);
+    return { error: error ? friendlySupabaseError("save this 1RM", error) : null };
+  }
+  const { error } = await supabase.from("athlete_maxes").insert({
+    athlete_id: athleteId,
+    exercise_name: exerciseName,
+    one_rm: oneRm,
+    unit,
+    updated_at: timestamp,
+  });
+  return { error: error ? friendlySupabaseError("save this 1RM", error) : null };
+}
+
+export async function insertBodyweightLogInSupabase(
+  athleteId: string,
+  bodyweight: number,
+  unit: "lb" | "kg",
+): Promise<{ error: string | null }> {
+  const { error } = await supabase.from("bodyweight_logs").insert({
+    athlete_id: athleteId,
+    bodyweight,
+    unit,
+  });
+  return { error: error ? friendlySupabaseError("save your bodyweight", error) : null };
+}
+
+export async function insertMaxReviewInSupabase(
+  proposal: PendingOneRmReview,
+): Promise<{ id: string | null; error: string | null }> {
+  const { data, error } = await restTable("max_review_queue")
+    .insert({
+      athlete_id: proposal.athleteId,
+      exercise_name: proposal.exercise,
+      test_mode: proposal.testMode,
+      unit: proposal.unit,
+      current_one_rm: proposal.currentOneRm,
+      proposed_one_rm: proposal.proposedOneRM,
+      flag_reason: serializeFlagReason(proposal.warnings),
+      status: "pending",
+    } as never)
+    .select("id")
+    .single();
+  if (error) return { id: null, error: friendlySupabaseError("submit your 1RM review", error) };
+  return { id: (data as { id?: string } | null)?.id ?? null, error: null };
+}
+
+export async function updateMaxReviewStatusInSupabase(
+  reviewId: string,
+  status: "approved" | "rejected",
+  reviewerId: string,
+  finalOneRm?: number,
+): Promise<{ error: string | null }> {
+  if (!isUuid(reviewId)) return { error: null };
+  const payload: Record<string, unknown> = {
+    status,
+    reviewed_by: reviewerId,
+    reviewed_at: new Date().toISOString(),
+  };
+  if (finalOneRm !== undefined) payload["proposed_one_rm"] = finalOneRm;
+  const { error } = await restTable("max_review_queue").update(payload as never).eq("id", reviewId);
+  return {
+    error: error
+      ? friendlySupabaseError(
+          status === "approved" ? "approve this 1RM review" : "dismiss this 1RM review",
+          error,
+        )
+      : null,
+  };
+}
+
+export async function saveProgramToSupabase(
+  program: Program,
+  coachId: string,
+): Promise<{ id: string | null; error: string | null }> {
+  let programId = isUuid(program.id) ? program.id : "";
+  if (programId) {
+    const { error } = await supabase
+      .from("program_templates")
+      .update({ title: program.name, num_weeks: program.weeks })
+      .eq("id", programId);
+    if (error) return { id: null, error: friendlySupabaseError("save this program", error) };
+  } else {
+    const { data, error } = await supabase
+      .from("program_templates")
+      .insert({ coach_id: coachId, title: program.name, num_weeks: program.weeks })
+      .select("id")
+      .single();
+    if (error || !data) {
+      return { id: null, error: friendlySupabaseError("create this program", error) };
+    }
+    programId = data.id;
+  }
+
+  const { error: delError } = await supabase
+    .from("program_template_days")
+    .delete()
+    .eq("program_id", programId);
+  if (delError) return { id: programId, error: friendlySupabaseError("update program days", delError) };
+
+  if (program.days.length > 0) {
+    const dayRows = program.days.map((d) => {
+      const { daySlot, weekNumber } = formatDaySlot(d.day);
+      return {
+        program_id: programId,
+        day_slot: daySlot,
+        week_number: weekNumber,
+        mesocycle_index: Math.floor((weekNumber - 1) / Math.max(1, program.blockLength)) + 1,
+        title: d.workout.name,
+        raw_text: null,
+        blocks: d.workout.blocks as unknown as NonNullable<Json>,
+      };
+    });
+    const { error: insError } = await supabase.from("program_template_days").insert(dayRows);
+    if (insError) return { id: programId, error: friendlySupabaseError("save program days", insError) };
+  }
+
+  return { id: programId, error: null };
+}
+
+export async function saveWorkoutToSupabase(
+  workout: Workout,
+  coachId: string,
+): Promise<{ id: string | null; error: string | null }> {
+  if (isUuid(workout.id)) {
+    const { error } = await supabase
+      .from("workout_library")
+      .update({
+        title: workout.name,
+        blocks: workout.blocks as unknown as NonNullable<Json>,
+      })
+      .eq("id", workout.id);
+    return { id: workout.id, error: error ? friendlySupabaseError("save this workout", error) : null };
+  }
+  const { data, error } = await supabase
+    .from("workout_library")
+    .insert({
+      coach_id: coachId,
+      title: workout.name,
+      raw_text: null,
+      blocks: workout.blocks as unknown as NonNullable<Json>,
+    })
+    .select("id")
+    .single();
+  if (error || !data) {
+    return { id: null, error: friendlySupabaseError("save this workout", error) };
+  }
+  return { id: data.id, error: null };
+}
+
+export async function insertScheduledWorkoutsInSupabase(
+  sessions: Scheduled[],
+  athlete: Athlete,
+  exercises: Exercise[],
+): Promise<{ data: Scheduled[]; error: string | null }> {
+  if (sessions.length === 0) return { data: [], error: null };
+  const rows = sessions.map((s) => {
+    const planned = calculateWorkload(s, athlete, "planned", exercises);
+    const { daySlot, weekNumber } = formatDaySlot(s.dayOffset ?? 1);
+    return {
+      athlete_id: s.athleteId,
+      source_program_id: s.programId && isUuid(s.programId) ? s.programId : null,
+      scheduled_date: s.date,
+      day_slot: daySlot,
+      week_number: weekNumber,
+      mesocycle_index: 1,
+      title: s.name,
+      prescribed_blocks: s.blocks as unknown as NonNullable<Json>,
+      logged_blocks: [] as unknown as NonNullable<Json>,
+      planned_mech_stress: Number(planned.S_mech.toFixed(2)),
+      planned_met_stress: Number(planned.S_met.toFixed(2)),
+      planned_neuro_stress: Number(planned.S_neuro.toFixed(2)),
+      completed_mech_stress: null,
+      completed_met_stress: null,
+      completed_neuro_stress: null,
+      elapsed_seconds: 0,
+      paused_seconds: 0,
+      completed_at: null,
+    };
+  });
+
+  const { data, error } = await restTable("scheduled_workouts")
+    .insert(rows as never)
+    .select("*");
+  if (error) return { data: [], error: friendlySupabaseError("assign this program", error) };
+  const programNameById = new Map<string, string>();
+  for (const s of sessions) {
+    if (s.programId && s.programName) programNameById.set(s.programId, s.programName);
+  }
+  return {
+    data: ((data ?? []) as unknown as SupabaseScheduledWorkoutRow[]).map((row) =>
+      mapScheduledWorkoutRow(row, programNameById),
+    ),
+    error: null,
+  };
+}
+
+function finiteStress(value: number): number {
+  return Number.isFinite(value) && value >= 0 ? Number(value.toFixed(2)) : 0;
+}
+
+export async function updateScheduledWorkoutInSupabase(
+  workout: Scheduled,
+  athlete: Athlete,
+  exercises: Exercise[],
+): Promise<{ error: string | null }> {
+  if (!isUuid(workout.id)) return { error: null };
+  const plannedSource =
+    workout.prescribedBlocks && workout.prescribedBlocks.length > 0
+      ? { ...workout, blocks: workout.prescribedBlocks }
+      : workout;
+  const planned = calculateWorkload(plannedSource, athlete, "planned", exercises);
+  const completed = calculateWorkload(workout, athlete, "completed", exercises);
+  const elapsedSeconds = Math.round(
+    workout.sessionSeconds ?? (workout.savedTimer ? workout.savedTimer.totalElapsedMs / 1000 : 0),
+  );
+  const pausedSeconds = Math.round(
+    workout.savedTimer ? workout.savedTimer.phasePausedMs / 1000 : 0,
+  );
+  const hasDone =
+    workout.completed || completed.S_mech > 0 || completed.S_met > 0 || completed.S_neuro > 0;
+
+  const { error } = await restTable("scheduled_workouts")
+    .update({
+      title: workout.name,
+      logged_blocks: workout.blocks as unknown as NonNullable<Json>,
+      planned_mech_stress: finiteStress(planned.S_mech),
+      planned_met_stress: finiteStress(planned.S_met),
+      planned_neuro_stress: finiteStress(planned.S_neuro),
+      completed_mech_stress: hasDone ? finiteStress(completed.S_mech) : null,
+      completed_met_stress: hasDone ? finiteStress(completed.S_met) : null,
+      completed_neuro_stress: hasDone ? finiteStress(completed.S_neuro) : null,
+      elapsed_seconds: Math.max(0, Number.isFinite(elapsedSeconds) ? elapsedSeconds : 0),
+      paused_seconds: Math.max(0, Number.isFinite(pausedSeconds) ? pausedSeconds : 0),
+      completed_at: workout.completed
+        ? workout.completedAt ?? new Date().toISOString()
+        : null,
+    } as never)
+    .eq("id", workout.id);
+
+  return { error: error ? friendlySupabaseError("save your workout progress", error) : null };
+}

@@ -1,14 +1,11 @@
-import { exerciseMax } from './training';
+import { exerciseMax } from "./training";
 
 export type EffortMode = "ME" | "RE" | "DE";
 export type DeSubType = "DE_loaded" | "DE_plyo" | "DE_ballistic";
 export type ViewerRole = "coach" | "athlete";
 
 export type FormZone =
-  | "fresh_recovery"
-  | "low_stress_adaptive"
-  | "high_stress_adaptive"
-  | "high_structural_load";
+  "fresh_recovery" | "low_stress_adaptive" | "high_stress_adaptive" | "high_structural_load";
 
 export interface FormZoneMetadata {
   key: FormZone;
@@ -51,11 +48,16 @@ export const FORM_ZONE_METADATA: Record<FormZone, FormZoneMetadata> = {
 export interface ExerciseMetadata {
   name: string;
   eTier: number;
+  fStruct?: number;
   mTier: number;
   isUnilateral: boolean;
+  implementCount: 1 | 2;
+  repMultiplier?: number;
+  bodyweightFactor: number;
   defaultEffortMode: EffortMode;
   deSubType?: DeSubType | null;
   defaultPlyoRating?: number | null;
+  isPrep?: boolean;
 }
 
 export interface SetLoadInput {
@@ -63,33 +65,121 @@ export interface SetLoadInput {
   effortMode: EffortMode;
   deSubType?: DeSubType;
   eTier: number;
+  fStruct?: number;
   mTier: number;
   isUnilateral?: boolean;
+  /** True when one row represents both sides ("ea"), doubling volume for S_met and S_mech while applying U=1.70 on n_logged for S_neuro. False when explicit R/L rows exist. */
+  unilateralEa?: boolean;
+  implementCount?: 1 | 2;
+  /** Multi-way bilateral rep multiplier (e.g., 2 for 2-Way raises, 3 for 3-Way raises). Applied to S_met and S_mech only; never triggers unilateral U=1.70. */
+  repMultiplier?: number;
+  bodyweightFactor?: number;
+  weightUnit?: "lb" | "kg";
+  isPrep?: boolean;
   reps: number;
   percent1RM?: number | null;
+  baseIntensity?: number | null;
   prescribedWeight?: number | null;
   externalLoad?: number;
   athleteBodyweight?: number;
   plyoRating?: number;
   rirEnd?: number;
   restMinutes?: number;
+  durationMinutes?: number;
+  workSeconds?: number;
 }
 
-const REP_EFFORT_TABLE: Record<number, Record<number, number>> = {
-  1: { 4: 0.45, 3: 0.65, 2: 0.85, 1: 1.1, 0: 1.4 },
-  2: { 4: 0.7, 3: 1.1, 2: 1.5, 1: 1.95, 0: 2.5 },
-  3: { 4: 0.95, 3: 1.35, 2: 1.95, 1: 2.6, 0: 3.35 },
-  4: { 4: 1.2, 3: 1.6, 2: 2.2, 1: 3.05, 0: 4.0 },
-  5: { 4: 1.45, 3: 1.85, 2: 2.45, 1: 3.3, 0: 4.45 },
-};
+export function baseIntensityForEffort(effortMode: EffortMode): number {
+  if (effortMode === "ME") return 0.75;
+  if (effortMode === "DE") return 0.55;
+  return 0.65;
+}
+
+export function defaultRirForEffort(effortMode: EffortMode): number {
+  return effortMode === "ME" ? 3 : 5;
+}
+
+export function estimateSetRirWithDrift(params: {
+  percent1RM: number | null; // 0..100 scale
+  reps: number;
+  effortMode: EffortMode;
+  setIndex?: number;
+}): number {
+  const { percent1RM, reps, effortMode, setIndex = 0 } = params;
+  const safeReps = Math.max(1, reps);
+  const safeIndex = Math.max(0, setIndex);
+
+  if (effortMode === "DE") {
+    const base =
+      percent1RM !== null && Number.isFinite(percent1RM)
+        ? percent1RM >= 80
+          ? 2
+          : percent1RM >= 65
+            ? 3
+            : 4
+        : 5;
+    const drifted = Math.max(1, base - 0.25 * safeIndex);
+    return Math.round(drifted * 2) / 2;
+  }
+
+  if (percent1RM === null || !Number.isFinite(percent1RM) || percent1RM <= 0) {
+    const fallback = defaultRirForEffort(effortMode);
+    if (effortMode === "ME") {
+      return Math.round(Math.max(0, fallback - 0.5 * safeIndex) * 2) / 2;
+    }
+    return fallback;
+  }
+
+  const repsToFailure = percent1RM >= 100 ? 1 : Math.max(1, (100 / percent1RM - 1) * 30 + 1);
+  const rawBase = repsToFailure - safeReps;
+  const baseRir = Math.max(0, Math.min(4, rawBase));
+  const drifted = Math.max(0, baseRir - 0.5 * safeIndex);
+  return Math.round(drifted * 2) / 2;
+}
+
+export function estimateSession1RMFromSetRir(
+  weight: number,
+  reps: number,
+  rir = 0,
+  roundingIncrement?: number,
+): number | null {
+  if (!Number.isFinite(weight) || weight <= 0 || !Number.isFinite(reps) || reps < 1) {
+    return null;
+  }
+  const effectiveReps = Math.max(1, reps + Math.max(0, Number.isFinite(rir) ? rir : 0));
+  const raw = effectiveReps <= 1 ? weight : weight * (1 + effectiveReps / 30);
+  if (roundingIncrement && Number.isFinite(roundingIncrement) && roundingIncrement > 0) {
+    return Math.round(raw / roundingIncrement) * roundingIncrement;
+  }
+  return Number(raw.toFixed(2));
+}
+
+export function repRirWeight(rir: number): number {
+  const clamped = Math.max(0, rir);
+  const low = Math.floor(clamped);
+  const high = Math.ceil(clamped);
+  const weightAtInt = (r: number): number => {
+    if (r <= 0) return 1.4;
+    if (r === 1) return 1.1;
+    if (r === 2) return 0.85;
+    if (r === 3) return 0.65;
+    if (r === 4) return 0.45;
+    return 0.25;
+  };
+  if (low === high) return weightAtInt(low);
+  const frac = clamped - low;
+  return weightAtInt(low) * (1 - frac) + weightAtInt(high) * frac;
+}
 
 export function cumulativeRepEffort(reps: number, rirEnd = 4): number {
-  const clampedRir = Math.max(0, Math.min(4, Math.round(rirEnd)));
-  if (reps <= 5) {
-    const row = REP_EFFORT_TABLE[Math.max(1, reps)] ?? REP_EFFORT_TABLE[5];
-    return row?.[clampedRir] ?? 0;
+  const n = Math.max(0, Math.round(reps));
+  if (n <= 0) return 0;
+  const clampedRirEnd = Math.max(0, rirEnd);
+  let total = 0;
+  for (let k = 0; k < n; k++) {
+    total += repRirWeight(clampedRirEnd + k);
   }
-  return (REP_EFFORT_TABLE[5]?.[clampedRir] ?? 0) + (reps - 5) * 0.25;
+  return Number(total.toFixed(6));
 }
 
 export function restDensityFactor(restMinutes = 1.5): number {
@@ -97,11 +187,16 @@ export function restDensityFactor(restMinutes = 1.5): number {
   return 1 + 1.0 / (dt + 0.5);
 }
 
-export function calcSetMechanicalStress(set: SetLoadInput): number {
-  const u = set.isUnilateral ? 1.7 : 1.0;
-  const r = Math.max(0, set.percent1RM ?? 0);
+export function calcSetNeuromuscularStress(set: SetLoadInput): number {
+  if (set.isPrep || set.eTier <= 0 || set.reps <= 0) return 0;
+  const u = set.isUnilateral ? (set.unilateralEa === false ? 0.85 : 1.7) : 1.0;
+  const r =
+    set.percent1RM !== null && set.percent1RM !== undefined
+      ? Math.max(0, set.percent1RM)
+      : Math.max(0, set.baseIntensity ?? baseIntensityForEffort(set.effortMode));
   const bw = set.athleteBodyweight && set.athleteBodyweight > 0 ? set.athleteBodyweight : null;
-  const wExt = Math.max(0, set.externalLoad ?? 0);
+  const implementCount = set.implementCount === 2 ? 2 : 1;
+  const wExt = implementCount * Math.max(0, set.externalLoad ?? 0);
 
   let iEff = 0;
   let cEff = 0;
@@ -111,83 +206,173 @@ export function calcSetMechanicalStress(set: SetLoadInput): number {
     cEff = cumulativeRepEffort(set.reps, set.rirEnd ?? 3);
   } else if (set.effortMode === "RE") {
     iEff = Math.pow(r, 3);
-    cEff = 0.25 * set.reps;
+    const effectiveRir = set.rirEnd ?? 5;
+    cEff = effectiveRir < 3 ? cumulativeRepEffort(set.reps, effectiveRir) : 0.25 * set.reps;
   } else {
-    const subType: DeSubType = set.deSubType ?? (r > 0 ? "DE_loaded" : "DE_plyo");
+    const hasExplicitPercent =
+      set.percent1RM !== null && set.percent1RM !== undefined && set.percent1RM > 0;
+    const subType: DeSubType = set.deSubType ?? (hasExplicitPercent ? "DE_loaded" : "DE_plyo");
     if (subType === "DE_loaded") {
       iEff = Math.max(Math.pow(r, 3), 0.7 * Math.pow(r, 1.5)) * 1.35;
+      cEff = 0.65 * set.reps;
     } else if (subType === "DE_plyo") {
-      const pBase = set.plyoRating ?? 0.5;
+      const pBase = set.plyoRating ?? 0.42;
       const rSys = bw ? 1 + wExt / bw : 1 + (wExt > 0 ? 0.15 : 0);
       iEff = Math.pow(pBase * rSys, 1.8);
+      cEff = 0.65 * set.reps;
     } else {
-      const pThrow = set.plyoRating ?? 0.35;
+      const pThrow = set.plyoRating ?? 0.42;
       const throwScale = bw ? 1 + 0.5 * (wExt / bw) : 1;
       iEff = Math.pow(pThrow * throwScale, 1.8);
+      cEff = 0.65 * set.reps;
     }
-    cEff = 0.65 * set.reps;
   }
 
   return set.eTier * u * iEff * cEff;
 }
 
 export function calcSetMetabolicStress(set: SetLoadInput): number {
-  const r = Math.max(0, set.percent1RM ?? 0.5);
+  if (set.isPrep) {
+    const durationMinutes =
+      set.durationMinutes !== undefined && Number.isFinite(set.durationMinutes)
+        ? Math.max(0, set.durationMinutes)
+        : set.workSeconds !== undefined && set.workSeconds > 0
+          ? set.workSeconds / 60
+          : set.reps > 0
+            ? Math.max(0.25, set.reps * 0.05)
+            : 0;
+    return 0.25 * durationMinutes;
+  }
+  if (set.reps <= 0) return 0;
+  const sideMultiplier = set.isUnilateral && set.unilateralEa !== false ? 2 : 1;
+  const repMultiplier =
+    set.repMultiplier !== undefined && Number.isFinite(set.repMultiplier) && set.repMultiplier > 0
+      ? set.repMultiplier
+      : 1;
+  const nTotal = set.reps * sideMultiplier * repMultiplier;
+  const r =
+    set.percent1RM !== null && set.percent1RM !== undefined
+      ? Math.max(0, set.percent1RM)
+      : Math.max(0, set.baseIntensity ?? baseIntensityForEffort(set.effortMode));
   const fRest = restDensityFactor(set.restMinutes ?? 1.5);
-  return set.mTier * set.reps * (0.5 + 0.5 * r) * fRest;
+  return set.mTier * nTotal * (0.5 + 0.5 * r) * fRest;
 }
+
+/**
+ * Calibrated v2 absolute Mechanical Stress:
+ * S_mech = F_struct * n_total * (W_sys / W_ref)^1.25
+ * where W_sys = (implement_count * W_ext) + f_BW * BW and W_ref = 200 lb (90 kg).
+ */
+export function calcSetMechanicalStress(set: SetLoadInput): number {
+  const fStruct =
+    set.fStruct !== undefined && Number.isFinite(set.fStruct) ? set.fStruct : set.eTier;
+  if (set.isPrep || fStruct <= 0 || set.reps <= 0) return 0;
+  const sideMultiplier = set.isUnilateral && set.unilateralEa !== false ? 2 : 1;
+  const repMultiplier =
+    set.repMultiplier !== undefined && Number.isFinite(set.repMultiplier) && set.repMultiplier > 0
+      ? set.repMultiplier
+      : 1;
+  const nTotal = set.reps * sideMultiplier * repMultiplier;
+  const implementCount = set.implementCount === 2 ? 2 : 1;
+  const wExt = implementCount * Math.max(0, set.externalLoad ?? 0);
+  const fBw = Math.max(0, set.bodyweightFactor ?? 0);
+  const bw = set.athleteBodyweight && set.athleteBodyweight > 0 ? set.athleteBodyweight : 0;
+  const wSys = wExt + fBw * bw;
+  if (wSys <= 0) return 0;
+  const wRef = set.weightUnit === "kg" ? 90 : 200;
+  return fStruct * nTotal * Math.pow(wSys / wRef, 1.25);
+}
+
+export const CALIBRATED_V2_CONSTANTS = {
+  normalizers: {
+    met: 180,
+    neuro: 20,
+    mech: 100,
+  },
+  fatigueTauDays: {
+    met: 1.2,
+    neuro: 3.5,
+    mech: 6.0,
+  },
+  fitnessTauDays: {
+    met: 42,
+    neuro: 28,
+    mech: 84,
+  },
+  weights: {
+    mech: 0.4,
+    neuro: 0.35,
+    met: 0.25,
+  },
+} as const;
 
 export function calcSessionFatigueIndex(
   rawMechStress: number,
   rawMetStress: number,
-  refMech = 20,
-  refMet = 180
-): { normMech: number; normMet: number; fatigueIndex: number } {
-  const normMech = rawMechStress / refMech;
-  const normMet = rawMetStress / refMet;
-  const fatigueIndex = 100 * (0.65 * normMech + 0.35 * normMet);
-  return { normMech, normMet, fatigueIndex };
+  rawNeuroStress = 0,
+  refMech: number = CALIBRATED_V2_CONSTANTS.normalizers.mech,
+  refMet: number = CALIBRATED_V2_CONSTANTS.normalizers.met,
+  refNeuro: number = CALIBRATED_V2_CONSTANTS.normalizers.neuro,
+): { normMech: number; normMet: number; normNeuro: number; fatigueIndex: number } {
+  const safeVal = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const safeDiv = (num: number, den: number) =>
+    Number.isFinite(den) && den > 0 ? safeVal(num) / den : 0;
+  const normMech = safeDiv(rawMechStress, refMech);
+  const normMet = safeDiv(rawMetStress, refMet);
+  const normNeuro = safeDiv(rawNeuroStress, refNeuro);
+  const fatigueIndex =
+    100 *
+    (CALIBRATED_V2_CONSTANTS.weights.mech * normMech +
+      CALIBRATED_V2_CONSTANTS.weights.neuro * normNeuro +
+      CALIBRATED_V2_CONSTANTS.weights.met * normMet);
+  return { normMech, normMet, normNeuro, fatigueIndex };
 }
 
 export interface DatedNormalizedLoad {
   dayIndex: number;
   normMech: number;
   normMet: number;
+  normNeuro?: number;
 }
 
 /**
- * Staggered acute residual fatigue decay:
- * - Mechanical stress decays more slowly (tauMech = 2.5 days)
- * - Metabolic stress decays faster (tauMet = 1.2 days)
+ * Calibrated v2 staggered acute residual fatigue decay:
+ * - Metabolic: tau = 1.2 days
+ * - Neuromuscular: tau = 3.5 days
+ * - Mechanical: tau = 6.0 days
  */
 export function calcStaggeredFatigueOnDay(
   sessions: DatedNormalizedLoad[],
   targetDay: number,
-  tauMech = 2.5,
-  tauMet = 1.2
-): { rMech: number; rMet: number; dailyFatigueIndex: number } {
+  tauMech = 6.0,
+  tauMet = 1.2,
+  tauNeuro = 3.5,
+): { rMech: number; rMet: number; rNeuro: number; dailyFatigueIndex: number } {
   let rMech = 0;
   let rMet = 0;
+  let rNeuro = 0;
 
   for (const s of sessions) {
     if (s.dayIndex <= targetDay) {
       const dt = targetDay - s.dayIndex;
       rMech += s.normMech * Math.exp(-dt / tauMech);
       rMet += s.normMet * Math.exp(-dt / tauMet);
+      rNeuro += (s.normNeuro ?? 0) * Math.exp(-dt / tauNeuro);
     }
   }
 
-  const dailyFatigueIndex = 100 * (0.65 * rMech + 0.35 * rMet);
-  return { rMech, rMet, dailyFatigueIndex };
+  const dailyFatigueIndex = 100 * (0.4 * rMech + 0.35 * rNeuro + 0.25 * rMet);
+  return { rMech, rMet, rNeuro, dailyFatigueIndex };
 }
 
-// --- Dual-Track PMC (Fitness / Fatigue / Form & Adaptive Zones) ---
+// --- Three-Pillar Six-Stream PMC (Fitness / Fatigue / Form & Adaptive Zones) ---
 
 export interface DailyLoadInput {
   date: string; // e.g. "2026-11-28"
   dayIndex: number;
   normMech: number;
   normMet: number;
+  normNeuro?: number;
   isProjected?: boolean; // false = completed (solid line), true = projected (dashed line)
 }
 
@@ -202,13 +387,16 @@ export interface TrackPmcPoint {
   isProjected: boolean;
 }
 
-export interface DualPmcPoint {
+export interface ThreeStressPmcPoint {
   date: string;
   dayIndex: number;
   isProjected: boolean;
   mechanical: TrackPmcPoint;
+  neuromuscular: TrackPmcPoint;
   metabolic: TrackPmcPoint;
 }
+
+export type DualPmcPoint = ThreeStressPmcPoint;
 
 export interface FormZoneThresholds {
   freshThreshold: number; // form >= freshThreshold -> "fresh_recovery"
@@ -223,15 +411,21 @@ export const DEFAULT_FORM_ZONE_THRESHOLDS: FormZoneThresholds = {
 };
 
 export interface PmcConfig {
-  // Mechanical track: 88-day chronic structural window + slower fatigue decay
-  mechFitnessTauDays?: number; // default 88 days
-  mechFatigueTauDays?: number; // default 7 days (acute residual decay = 2.5d)
+  // Mechanical track: 84-day structural fitness + 6.0-day fatigue decay
+  mechFitnessTauDays?: number; // default 84 days
+  mechFatigueTauDays?: number; // default 6.0 days
   mechToleranceMultiplier?: number; // default 1.0
   initialMechFitness?: number; // default 0
 
-  // Metabolic track: standard 42-day endurance-style baseline + faster decay
+  // Neuromuscular track: 28-day neural fitness + 3.5-day fatigue decay
+  neuroFitnessTauDays?: number; // default 28 days
+  neuroFatigueTauDays?: number; // default 3.5 days
+  neuroToleranceMultiplier?: number; // default 1.0
+  initialNeuroFitness?: number; // default 0
+
+  // Metabolic track: 42-day fitness + 1.2-day fatigue decay
   metFitnessTauDays?: number; // default 42 days
-  metFatigueTauDays?: number; // default 3.5 days (acute residual decay = 1.2d)
+  metFatigueTauDays?: number; // default 1.2 days
   metToleranceMultiplier?: number; // default 1.0
   initialMetFitness?: number; // default 0
 
@@ -240,7 +434,7 @@ export interface PmcConfig {
 
 export function classifyFormZone(
   form: number,
-  thresholds: FormZoneThresholds = DEFAULT_FORM_ZONE_THRESHOLDS
+  thresholds: FormZoneThresholds = DEFAULT_FORM_ZONE_THRESHOLDS,
 ): FormZone {
   if (form >= thresholds.freshThreshold) return "fresh_recovery";
   if (form >= thresholds.lowStressAdaptiveFloor) return "low_stress_adaptive";
@@ -248,17 +442,44 @@ export function classifyFormZone(
   return "high_structural_load";
 }
 
-export function buildDualStressPmcSeries(
+export function buildThreeStressPmcSeries(
   dailyInputs: DailyLoadInput[],
-  config: PmcConfig = {}
-): DualPmcPoint[] {
-  const mechFitTau = config.mechFitnessTauDays ?? 88;
-  const mechFatTau = config.mechFatigueTauDays ?? 7;
-  const mechTol = config.mechToleranceMultiplier ?? 1.0;
+  config: PmcConfig = {},
+): ThreeStressPmcPoint[] {
+  const safePositive = (val: number | undefined, fallback: number) =>
+    val !== undefined && Number.isFinite(val) && val > 0 ? val : fallback;
+  const safeNum = (val: number | undefined, fallback = 0) =>
+    val !== undefined && Number.isFinite(val) ? val : fallback;
 
-  const metFitTau = config.metFitnessTauDays ?? 42;
-  const metFatTau = config.metFatigueTauDays ?? 3.5;
-  const metTol = config.metToleranceMultiplier ?? 1.0;
+  const mechFitTau = safePositive(
+    config.mechFitnessTauDays,
+    CALIBRATED_V2_CONSTANTS.fitnessTauDays.mech,
+  );
+  const mechFatTau = safePositive(
+    config.mechFatigueTauDays,
+    CALIBRATED_V2_CONSTANTS.fatigueTauDays.mech,
+  );
+  const mechTol = safePositive(config.mechToleranceMultiplier, 1.0);
+
+  const neuroFitTau = safePositive(
+    config.neuroFitnessTauDays,
+    CALIBRATED_V2_CONSTANTS.fitnessTauDays.neuro,
+  );
+  const neuroFatTau = safePositive(
+    config.neuroFatigueTauDays,
+    CALIBRATED_V2_CONSTANTS.fatigueTauDays.neuro,
+  );
+  const neuroTol = safePositive(config.neuroToleranceMultiplier, 1.0);
+
+  const metFitTau = safePositive(
+    config.metFitnessTauDays,
+    CALIBRATED_V2_CONSTANTS.fitnessTauDays.met,
+  );
+  const metFatTau = safePositive(
+    config.metFatigueTauDays,
+    CALIBRATED_V2_CONSTANTS.fatigueTauDays.met,
+  );
+  const metTol = safePositive(config.metToleranceMultiplier, 1.0);
 
   const thresholds: FormZoneThresholds = {
     ...DEFAULT_FORM_ZONE_THRESHOLDS,
@@ -279,28 +500,38 @@ export function buildDualStressPmcSeries(
   const startDay = first.dayIndex;
   const endDay = last.dayIndex;
 
-  let mechFitness = config.initialMechFitness ?? 0;
-  let mechFatigue = config.initialMechFitness ?? 0;
-  let metFitness = config.initialMetFitness ?? 0;
-  let metFatigue = config.initialMetFitness ?? 0;
+  let mechFitness = safeNum(config.initialMechFitness);
+  let mechFatigue = safeNum(config.initialMechFitness);
+  let neuroFitness = safeNum(config.initialNeuroFitness);
+  let neuroFatigue = safeNum(config.initialNeuroFitness);
+  let metFitness = safeNum(config.initialMetFitness);
+  let metFatigue = safeNum(config.initialMetFitness);
 
   const mechFitAlpha = 1 - Math.exp(-1 / mechFitTau);
   const mechFatAlpha = 1 - Math.exp(-1 / mechFatTau);
+  const neuroFitAlpha = 1 - Math.exp(-1 / neuroFitTau);
+  const neuroFatAlpha = 1 - Math.exp(-1 / neuroFatTau);
   const metFitAlpha = 1 - Math.exp(-1 / metFitTau);
   const metFatAlpha = 1 - Math.exp(-1 / metFatTau);
 
-  const series: DualPmcPoint[] = [];
+  const series: ThreeStressPmcPoint[] = [];
 
   for (let d = startDay; d <= endDay; d++) {
     const entry = byDay.get(d);
 
-    const mechLoad = (entry?.normMech ?? 0) / mechTol;
-    const metLoad = (entry?.normMet ?? 0) / metTol;
+    const mechLoad = Math.max(0, safeNum(entry?.normMech)) / mechTol;
+    const neuroLoad = Math.max(0, safeNum(entry?.normNeuro)) / neuroTol;
+    const metLoad = Math.max(0, safeNum(entry?.normMet)) / metTol;
 
     mechFitness = mechFitness + mechFitAlpha * (mechLoad - mechFitness);
     mechFatigue = mechFatigue + mechFatAlpha * (mechLoad - mechFatigue);
     const mechForm = mechFitness - mechFatigue;
     const mechZone = classifyFormZone(mechForm, thresholds);
+
+    neuroFitness = neuroFitness + neuroFitAlpha * (neuroLoad - neuroFitness);
+    neuroFatigue = neuroFatigue + neuroFatAlpha * (neuroLoad - neuroFatigue);
+    const neuroForm = neuroFitness - neuroFatigue;
+    const neuroZone = classifyFormZone(neuroForm, thresholds);
 
     metFitness = metFitness + metFitAlpha * (metLoad - metFitness);
     metFatigue = metFatigue + metFatAlpha * (metLoad - metFatigue);
@@ -309,9 +540,7 @@ export function buildDualStressPmcSeries(
 
     const dateStr =
       entry?.date ??
-      new Date(Date.parse(first.date) + (d - startDay) * 86400000)
-        .toISOString()
-        .slice(0, 10);
+      new Date(Date.parse(first.date) + (d - startDay) * 86400000).toISOString().slice(0, 10);
 
     series.push({
       date: dateStr,
@@ -325,6 +554,16 @@ export function buildDualStressPmcSeries(
         form: Number(mechForm.toFixed(3)),
         zone: mechZone,
         zoneLabel: FORM_ZONE_METADATA[mechZone].label,
+        isProjected: entry?.isProjected ?? false,
+      },
+      neuromuscular: {
+        date: dateStr,
+        dayIndex: d,
+        fitness: Number(neuroFitness.toFixed(3)),
+        fatigue: Number(neuroFatigue.toFixed(3)),
+        form: Number(neuroForm.toFixed(3)),
+        zone: neuroZone,
+        zoneLabel: FORM_ZONE_METADATA[neuroZone].label,
         isProjected: entry?.isProjected ?? false,
       },
       metabolic: {
@@ -342,6 +581,8 @@ export function buildDualStressPmcSeries(
 
   return series;
 }
+
+export const buildDualStressPmcSeries = buildThreeStressPmcSeries;
 
 // --- Mechanical Graph Consistency Gate & Coach/Athlete Toggle ---
 
@@ -376,18 +617,16 @@ export function evaluateMechanicalGraphVisibility(params: {
 
   const uniqueDaysInWindow = new Set(
     params.completedSessionDayIndices.filter(
-      (d) => d >= windowStart && d <= params.currentDayIndex
-    )
+      (d) => d >= windowStart && d <= params.currentDayIndex,
+    ),
   );
 
   const activeDaysInWindow = uniqueDaysInWindow.size;
   const avgDaysPerWeek = activeDaysInWindow / (windowDays / 7);
-  const meetsConsistencyGate =
-    activeDaysInWindow > 0 && avgDaysPerWeek > minDaysPerWeek;
+  const meetsConsistencyGate = activeDaysInWindow > 0 && avgDaysPerWeek > minDaysPerWeek;
 
   const isCoachOverridden =
-    params.coachAthleteToggleOverride !== undefined &&
-    params.coachAthleteToggleOverride !== null;
+    params.coachAthleteToggleOverride !== undefined && params.coachAthleteToggleOverride !== null;
 
   const visibleToAthlete = isCoachOverridden
     ? Boolean(params.coachAthleteToggleOverride)
@@ -412,7 +651,7 @@ export function evaluateMechanicalGraphVisibility(params: {
 
 export function canViewMechanicalGraph(
   role: ViewerRole,
-  visibility: MechanicalVisibilityState
+  visibility: MechanicalVisibilityState,
 ): boolean {
   return role === "coach" ? visibility.visibleToCoach : visibility.visibleToAthlete;
 }
@@ -423,7 +662,7 @@ export function canViewMechanicalGraph(
  */
 export function toggleAthleteMechanicalGraph(
   currentOverride: boolean | null | undefined,
-  meetsConsistencyGate: boolean
+  meetsConsistencyGate: boolean,
 ): boolean {
   const currentlyShownToAthlete =
     currentOverride !== undefined && currentOverride !== null
@@ -434,93 +673,181 @@ export function toggleAthleteMechanicalGraph(
 
 // --- Exercise Classifier & Workout Text Parser ---
 
+function inferBodyweightFactor(cleanName: string): number {
+  if (/\b(pull[- ]up|chin[- ]up|dip|push[- ]up|jump|bound|hop)\b/i.test(cleanName)) {
+    return 1.0;
+  }
+  if (/\b(squat|lunge|split squat|step[- ]up|rfess|bss)\b/i.test(cleanName)) {
+    return 0.88;
+  }
+  if (/\b(deadlift|rdl|romanian)\b/i.test(cleanName)) {
+    return 0.85;
+  }
+  if (/\b(plank|wall sit)\b/i.test(cleanName)) {
+    return 0.5;
+  }
+  return 0;
+}
+
+function inferImplementCount(cleanName: string): 1 | 2 {
+  const usesDual = /\b(db|dumbbell|kettlebell|kb)s?\b/i.test(cleanName);
+  const isSingle =
+    /\b(sa|1[- ]arm|single[- ]arm|one[- ]arm|goblet|suitcase|3[- ]pt|3[- ]point|single[- ]leg|sl|landmine)\b/i.test(
+      cleanName,
+    );
+  return usesDual && !isSingle ? 2 : 1;
+}
+
 export function inferExerciseMetadata(
   rawName: string,
-  library: ExerciseMetadata[] = []
+  library: ExerciseMetadata[] = [],
 ): ExerciseMetadata {
   const clean = rawName.trim().toLowerCase();
   const matched = library.find((ex) => ex.name.trim().toLowerCase() === clean);
   if (matched) return matched;
 
   const isUnilateral =
-    /\b(ea|each|single[- ]leg|single[- ]arm|sl|sa|split squat|lunge|step[- ]up)\b/i.test(
-      clean
+    /\b(ea|each|single[- ]leg|single[- ]arm|sl|sa|1[- ]arm|1[- ]leg|one[- ]arm|one[- ]leg|3[- ]pt|3[- ]point|split squat|lunge|step[- ]up|sidelying|chop|pallof|windmill|suitcase|half[- ]kneeling|hip flexor stretch)\b/i.test(
+      clean,
     );
+  const repMultiplier = /\b3[- ]way\b/i.test(clean) ? 3 : /\b2[- ]way\b/i.test(clean) ? 2 : 1;
+  const implementCount = inferImplementCount(clean);
+  const bodyweightFactor = inferBodyweightFactor(clean);
 
-  if (/\b(jump|bound|hop|plyo)\b/i.test(clean)) {
+  if (
+    /\b(stretch|mobility|warm[- ]?up|warmup|movement prep|windmill|foam roll|cat[- ]cow|world'?s greatest|band pull[- ]apart|activation|breathing|hip circle|arm circle|leg swing|scorpions?|90\/90|inchworm|spiderman|thoracic)\b/i.test(
+      clean,
+    )
+  ) {
+    return {
+      name: rawName.trim(),
+      eTier: 0,
+      mTier: 0.25,
+      isUnilateral,
+      implementCount,
+      bodyweightFactor: 0,
+      defaultEffortMode: "RE",
+      isPrep: true,
+    };
+  }
+  if (/\b(jump|bound|bounding|hop|plyo|skip)\b/i.test(clean)) {
+    const plyoRating = /\b(pogo|ankle hop|line hop|skip|calf hop|snap down)\b/i.test(clean)
+      ? 0.32
+      : /\b(depth jump|drop jump|hurdle hop|tuck jump|broad jump|bound|bounding)\b/i.test(clean)
+        ? 0.52
+        : 0.42;
     return {
       name: rawName.trim(),
       eTier: 1.2,
       mTier: 1.0,
       isUnilateral,
+      implementCount,
+      bodyweightFactor: 1.0,
       defaultEffortMode: "DE",
       deSubType: "DE_plyo",
-      defaultPlyoRating: 0.55,
+      defaultPlyoRating: plyoRating,
     };
   }
-  if (/\b(throw|slam|toss|ballistic)\b/i.test(clean)) {
+  if (/\b(throw|slam|toss|ballistic|shot put)\b/i.test(clean)) {
     return {
       name: rawName.trim(),
       eTier: 0.85,
-      mTier: 0.85,
+      mTier: 1.0,
       isUnilateral,
+      implementCount,
+      bodyweightFactor: 0,
       defaultEffortMode: "DE",
       deSubType: "DE_ballistic",
-      defaultPlyoRating: 0.38,
+      defaultPlyoRating: 0.42,
     };
   }
-  if (/\b(squat|deadlift|rdl|romanian|good morning|clean|snatch)\b/i.test(clean)) {
+  if (/\b(squat|deadlift|rdl|romanian|good morning|clean|snatch|thruster)\b/i.test(clean)) {
+    if (/\b(split squat)\b/i.test(clean)) {
+      return {
+        name: rawName.trim(),
+        eTier: 1.2,
+        mTier: 1.2,
+        isUnilateral: true,
+        implementCount,
+        bodyweightFactor: 0.88,
+        defaultEffortMode: "RE",
+      };
+    }
     return {
       name: rawName.trim(),
       eTier: isUnilateral ? 1.2 : 1.4,
       mTier: isUnilateral ? 1.2 : 1.35,
       isUnilateral,
+      implementCount,
+      bodyweightFactor,
       defaultEffortMode: /\b(clean|snatch)\b/i.test(clean) ? "DE" : "ME",
       deSubType: /\b(clean|snatch)\b/i.test(clean) ? "DE_loaded" : null,
     };
   }
-  if (/\b(lunge|split squat|step[- ]up)\b/i.test(clean)) {
+  if (/\b(lunge|split squat|step[- ]up|rfess|bss)\b/i.test(clean)) {
     return {
       name: rawName.trim(),
       eTier: 1.2,
       mTier: 1.2,
       isUnilateral: true,
+      implementCount,
+      bodyweightFactor: 0.88,
       defaultEffortMode: "RE",
     };
   }
-  if (/\b(bench|incline|pulldown|chest[- ]supported|machine|3[- ]point)\b/i.test(clean)) {
+  if (
+    /\b(bench|incline|decline|pulldown|lat pull|chest[- ]supported|machine|3[- ]point|3[- ]pt|cable row|seated row)\b/i.test(
+      clean,
+    )
+  ) {
     return {
       name: rawName.trim(),
       eTier: 0.85,
-      mTier: 0.85,
+      mTier: 1.0,
       isUnilateral,
+      implementCount,
+      bodyweightFactor,
       defaultEffortMode: "ME",
     };
   }
-  if (/\b(press|pull[- ]up|chin[- ]up|row|push[- ]up|dip)\b/i.test(clean)) {
+  if (/\b(press|pull[- ]up|chin[- ]up|row|push[- ]up|dip|ohp)\b/i.test(clean)) {
     return {
       name: rawName.trim(),
       eTier: 1.0,
       mTier: 1.0,
       isUnilateral,
+      implementCount,
+      bodyweightFactor,
       defaultEffortMode: "ME",
     };
   }
-  if (/\b(leg curl|leg extension|calf|hamstring curl)\b/i.test(clean)) {
+  if (
+    /\b(leg curl|leg extension|calf|hamstring curl|quad extension|glute bridge|hip thrust|adductor|abductor)\b/i.test(
+      clean,
+    )
+  ) {
     return {
       name: rawName.trim(),
       eTier: 0.6,
       mTier: 0.65,
       isUnilateral,
+      implementCount,
+      bodyweightFactor,
       defaultEffortMode: "RE",
     };
   }
-  if (/\b(plank|pallof|crunch|ab|carry|core|dead bug|bird dog)\b/i.test(clean)) {
+  if (
+    /\b(plank|pallof|crunch|ab|carry|core|dead bug|bird dog|chop|woodchop|russian twist|sit[- ]up|leg raise)\b/i.test(
+      clean,
+    )
+  ) {
     return {
       name: rawName.trim(),
       eTier: 0.4,
       mTier: 0.2,
       isUnilateral,
+      implementCount,
+      bodyweightFactor,
       defaultEffortMode: "RE",
     };
   }
@@ -529,6 +856,9 @@ export function inferExerciseMetadata(
     eTier: 0.45,
     mTier: 0.45,
     isUnilateral,
+    implementCount,
+    repMultiplier,
+    bodyweightFactor,
     defaultEffortMode: "RE",
   };
 }
@@ -545,7 +875,7 @@ export function parseWorkoutLineToSets(
     oneRmMap?: Record<string, number | null | undefined>;
     roundingIncrement?: number;
     athleteBodyweight?: number;
-  } = {}
+  } = {},
 ): SetLoadInput[] {
   const parts = line.split("|").map((p) => p.trim());
   if (!parts[0]) return [];
@@ -584,7 +914,7 @@ export function parseWorkoutLineToSets(
   const percent1RM = pctMatch ? parseFloat(pctMatch[1] ?? "0") / 100 : null;
 
   const rirMatch = scheme.match(/\((\d+)\s*RIR\)/i);
-  const rirEnd = rirMatch ? parseInt(rirMatch[1] ?? "0", 10) : effortMode === "ME" ? 3 : 5;
+  const explicitRirEnd = rirMatch ? parseInt(rirMatch[1] ?? "0", 10) : null;
 
   const restMatch = scheme.match(/rest\s*(\d+(?:\.\d+)?)\s*(m|min|s|sec)?/i);
   let restMinutes = effortMode === "ME" ? 2.0 : effortMode === "DE" ? 1.5 : 1.0;
@@ -594,29 +924,51 @@ export function parseWorkoutLineToSets(
     restMinutes = unit.startsWith("s") ? val / 60 : val;
   }
 
-  const maxes = Object.fromEntries(Object.entries(options.oneRmMap ?? {}).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
+  const maxes = Object.fromEntries(
+    Object.entries(options.oneRmMap ?? {}).filter(
+      (entry): entry is [string, number] => typeof entry[1] === "number",
+    ),
+  );
   const stored1RM = exerciseMax(maxes, exerciseName) ?? null;
   const prescribedWeight =
     percent1RM !== null && stored1RM && stored1RM > 0
       ? roundToIncrement(stored1RM * percent1RM, options.roundingIncrement ?? 5)
       : null;
 
-  const effectivePercent = percent1RM ?? (effortMode === "RE" ? 0.65 : null);
+  const effectivePercent = percent1RM ?? null;
 
-  return Array.from({ length: setsCount }, () => ({
-    exerciseName,
-    effortMode,
-    ...(deSubType !== undefined ? { deSubType } : {}),
-    eTier: meta.eTier,
-    mTier: meta.mTier,
-    isUnilateral,
-    reps,
-    percent1RM: effectivePercent,
-    prescribedWeight,
-    ...(externalLoad !== undefined ? { externalLoad } : {}),
-    ...(options.athleteBodyweight !== undefined ? { athleteBodyweight: options.athleteBodyweight } : {}),
-    ...(plyoRating !== undefined ? { plyoRating } : {}),
-    rirEnd,
-    restMinutes,
-  }));
+  return Array.from({ length: setsCount }, (_, idx) => {
+    const rirEnd =
+      explicitRirEnd !== null
+        ? explicitRirEnd
+        : estimateSetRirWithDrift({
+            percent1RM: effectivePercent !== null ? effectivePercent * 100 : null,
+            reps,
+            effortMode,
+            setIndex: idx,
+          });
+    return {
+      exerciseName,
+      effortMode,
+      ...(deSubType !== undefined ? { deSubType } : {}),
+      eTier: meta.eTier,
+      ...(meta.fStruct !== undefined ? { fStruct: meta.fStruct } : {}),
+      mTier: meta.mTier,
+      isUnilateral,
+      implementCount: meta.implementCount,
+      repMultiplier: meta.repMultiplier ?? 1,
+      bodyweightFactor: meta.bodyweightFactor,
+      ...(meta.isPrep ? { isPrep: true } : {}),
+      reps,
+      percent1RM: effectivePercent,
+      prescribedWeight,
+      ...(externalLoad !== undefined ? { externalLoad } : {}),
+      ...(options.athleteBodyweight !== undefined
+        ? { athleteBodyweight: options.athleteBodyweight }
+        : {}),
+      ...(plyoRating !== undefined ? { plyoRating } : {}),
+      rirEnd,
+      restMinutes,
+    };
+  });
 }

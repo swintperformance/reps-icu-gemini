@@ -1,15 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { assignProgram, sampleAthletes, samplePrograms, sampleWorkouts, exerciseInputMode, type Workout } from '@/lib/training';
 import {
+  addIntervalSeconds,
   advanceSessionStep,
   applyCompletedStepToWorkout,
+  discardWorkoutSession,
+  endWorkoutSession,
   estimateWorkoutSeconds,
   formatProjectedDuration,
+  resetWorkoutProgress,
+  restoreSessionTimer,
   sessionSteps,
   startTimer,
   tickSessionTimer,
   timerElapsed,
+  timerPausedSeconds,
+  toggleTimerPause,
 } from '@/lib/session-timer';
+import { calculateWorkload } from '@/lib/strength-workload-adapter';
 import { mesocycleProgressionCards } from '@/lib/workout-zoom';
 
 describe('Mobile workout execution', () => {
@@ -88,5 +96,79 @@ describe('Mobile workout execution', () => {
     expect(squatWeights).toEqual([235, 245, 250, 220]);
     expect(squatReps).toEqual([8, 7, 6, 6]);
     expect(stretchTimes).toEqual([30, 35, 40, 45]);
+  });
+  it('ends a partial workout via End confirmation while recording only completed sets and stopping the session timer', () => {
+    const athlete = sampleAthletes[0];
+    const program = samplePrograms[0];
+    if (!athlete || !program) throw new Error('Missing fixtures');
+    const session = assignProgram(program, athlete, '2026-11-23')[0];
+    if (!session) throw new Error('Missing session');
+    const steps = sessionSteps(session);
+    // Complete only round 1 (step 0) at t=40s
+    const step0Done = advanceSessionStep(startTimer(0), steps, 40000);
+    const partial = applyCompletedStepToWorkout(session, step0Done.completedStep!, athlete);
+    // Pause on step 1 at t=70s, then End at t=95s
+    const paused = toggleTimerPause(step0Done.state, 70000);
+    expect(timerElapsed(paused, 95000)).toEqual({ total: 95, phase: 30 });
+    const ended = endWorkoutSession(partial, paused, 95000);
+    expect(ended.workout.completed).toBe(true);
+    expect(ended.workout.completedAt).toBeTruthy();
+    expect(ended.workout.status).toBe('completed');
+    expect(ended.workout.sessionSeconds).toBe(95);
+    expect(ended.timer?.endedAt).toBe(95000);
+    // Only round 1 is finished; rounds 2..4 of block 1 and all of block 2 remain incomplete
+    expect(ended.workout.blocks[0]?.sets[0]?.done).toBe(true);
+    expect(ended.workout.blocks[0]?.sets[1]?.done).toBe(false);
+    expect(ended.workout.blocks[1]?.sets.every(s => !s.done)).toBe(true);
+    const completedLoad = calculateWorkload(ended.workout, athlete, 'completed');
+    const plannedLoad = calculateWorkload(ended.workout, athlete, 'planned');
+    expect(completedLoad.S_mech).toBeGreaterThan(0);
+    expect(completedLoad.S_mech).toBeLessThan(plannedLoad.S_mech);
+  });
+  it('discards as in_progress preserving completed sets, logged values, paused/extra interval time, and elapsed session progress, and supports resume or start over', () => {
+    const athlete = sampleAthletes[0];
+    const program = samplePrograms[0];
+    if (!athlete || !program) throw new Error('Missing fixtures');
+    const session = assignProgram(program, athlete, '2026-11-23')[0];
+    if (!session) throw new Error('Missing session');
+    const steps = sessionSteps(session);
+    // Finish step 0 at t=50s, then on step 1 add +30s and pause from t=70s to t=90s
+    const step0 = advanceSessionStep(startTimer(0), steps, 50000);
+    const logged = applyCompletedStepToWorkout(session, step0.completedStep!, athlete);
+    logged.blocks[0]!.sets[1]!.weight = 245;
+    logged.blocks[0]!.sets[1]!.weightSource = 'manual';
+    let state = addIntervalSeconds(step0.state, 30);
+    state = toggleTimerPause(state, 70000);
+
+    const discarded = discardWorkoutSession(logged, state, 90000);
+    expect(discarded.completed).toBe(false);
+    expect(discarded.completedAt).toBeNull();
+    expect(discarded.status).toBe('in_progress');
+    expect(discarded.sessionSeconds).toBe(90);
+    expect(discarded.blocks[0]?.sets[0]?.done).toBe(true);
+    expect(discarded.blocks[0]?.sets[1]?.weight).toBe(245);
+    expect(discarded.savedTimer).toEqual({
+      totalElapsedMs: 90000,
+      phaseElapsedMs: 20000,
+      phasePausedMs: 20000,
+      addedSeconds: 30,
+      cursor: 1,
+    });
+
+    // Resume later at t=5_000_000ms: total and interval phase resume from exact saved progress
+    const resumed = restoreSessionTimer(discarded.savedTimer!, 5_000_000, false);
+    expect(timerElapsed(resumed, 5_000_000)).toEqual({ total: 90, phase: 20 });
+    expect(timerPausedSeconds(resumed, 5_000_000)).toBe(20);
+    expect(resumed.addedSeconds).toBe(30);
+    expect(resumed.cursor).toBe(1);
+
+    // Start over resets completion and saved timer
+    const restarted = resetWorkoutProgress(discarded);
+    expect(restarted.completed).toBe(false);
+    expect(restarted.completedAt).toBeNull();
+    expect(restarted.status).toBe('not_started');
+    expect(restarted.sessionSeconds).toBeUndefined();
+    expect(restarted.savedTimer).toBeNull();
+    expect(restarted.blocks[0]?.sets[0]?.done).toBe(false);
   });
 });

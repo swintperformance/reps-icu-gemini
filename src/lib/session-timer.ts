@@ -1,6 +1,15 @@
-import { blockDisplayName, blockItems, exerciseMax, workingWeight, type Athlete, type Workout } from './training';
+import { format } from 'date-fns';
+import { blockDisplayName, blockInBlockRestSeconds, blockWorkItems, exerciseMax, isRestBlock, workingWeight, type Athlete, type Block, type SavedTimerSnapshot, type Scheduled, type Workout } from './training';
 export type TimerSegment = { label: string; phase: 'Work' | 'Rest'; seconds: number };
 export type IntervalKind = 'block' | 'exercise' | 'rest' | 'none';
+export type ResolvedBlockTimerMode = 'work_rest' | 'interval' | 'off';
+export type ResolvedBlockTimer = {
+  mode: ResolvedBlockTimerMode;
+  workIntervalSec?: number;
+  restIntervalSec?: number;
+  intervalSec?: number;
+  reason: 'disabled' | 'rest_block' | 'empty' | 'block_interval' | 'all_work_rest' | 'all_interval' | 'manual';
+};
 export type SessionStep = {
   index: number;
   blockIndex: number;
@@ -8,8 +17,10 @@ export type SessionStep = {
   roundIndex: number;
   label: string;
   intervalKind: IntervalKind;
+  timerMode?: ResolvedBlockTimerMode;
   baseSeconds: number;
   workSeconds: number;
+  restIntervalSec?: number;
 };
 export type StepRestRecord = {
   step: SessionStep;
@@ -19,6 +30,71 @@ export type StepRestRecord = {
   actualRestSeconds: number;
 };
 const DEFAULT_UNTIMED_SET_SECONDS = 90;
+
+export function resolveBlockTimer(block: Block): ResolvedBlockTimer {
+  if (block.timerEnabled === false) {
+    return { mode: 'off', reason: 'disabled' };
+  }
+  if (isRestBlock(block)) {
+    return { mode: 'off', reason: 'rest_block' };
+  }
+  const workItems = blockWorkItems(block);
+  if (workItems.length === 0) {
+    return { mode: 'off', reason: 'empty' };
+  }
+  if (block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0) {
+    return {
+      mode: 'interval',
+      intervalSec: Math.round(block.roundInterval),
+      reason: 'block_interval',
+    };
+  }
+  const allWorkRest = workItems.every(
+    item =>
+      item.sets.length > 0 &&
+      item.sets.every(
+        set =>
+          Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0) > 0 &&
+          Math.max(0, set.restIntervalSec ?? 0) > 0,
+      ),
+  );
+  if (allWorkRest) {
+    const workIntervalSec = Math.max(
+      0,
+      ...workItems.flatMap(item =>
+        item.sets.map(set => Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0)),
+      ),
+    );
+    const restIntervalSec = Math.max(
+      0,
+      ...workItems.flatMap(item => item.sets.map(set => Math.max(0, set.restIntervalSec ?? 0))),
+    );
+    return {
+      mode: 'work_rest',
+      workIntervalSec,
+      restIntervalSec,
+      reason: 'all_work_rest',
+    };
+  }
+  const allInterval = workItems.every(
+    item =>
+      item.sets.length > 0 &&
+      item.sets.every(set => Math.max(0, set.intervalSec ?? set.interval ?? 0) > 0),
+  );
+  if (allInterval) {
+    const intervalSec = Math.max(
+      0,
+      ...workItems.flatMap(item => item.sets.map(set => Math.max(0, set.intervalSec ?? set.interval ?? 0))),
+    );
+    return {
+      mode: 'interval',
+      intervalSec,
+      reason: 'all_interval',
+    };
+  }
+  return { mode: 'off', reason: 'manual' };
+}
+
 export function sessionClock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(whole / 3600);
@@ -27,12 +103,115 @@ export function sessionClock(seconds: number): string {
   if (hours > 0) return `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
 }
+function stepDurationSeconds(step: Pick<SessionStep, 'intervalKind' | 'timerMode' | 'baseSeconds' | 'workSeconds'>): number {
+  if (step.intervalKind === 'block' || step.intervalKind === 'rest' || step.timerMode === 'work_rest') {
+    return Math.max(0, step.baseSeconds);
+  }
+  if (step.intervalKind === 'exercise') return Math.max(0, step.workSeconds) + Math.max(0, step.baseSeconds);
+  if (step.baseSeconds > 0) return Math.max(0, step.workSeconds) + Math.max(0, step.baseSeconds);
+  return step.workSeconds > 0 ? step.workSeconds : DEFAULT_UNTIMED_SET_SECONDS;
+}
+function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number): Omit<SessionStep, 'index'>[] {
+  const steps: Omit<SessionStep, 'index'>[] = [];
+  if (isRestBlock(block)) {
+    const restSec = Math.max(5, block.restSeconds ?? 60);
+    steps.push({
+      blockIndex,
+      blockId: block.id,
+      roundIndex: -1,
+      label: block.title?.trim() || 'Rest',
+      intervalKind: 'rest',
+      baseSeconds: restSec,
+      workSeconds: 0,
+    });
+    return steps;
+  }
+
+  const timerDisabled = block.timerEnabled === false;
+  const resolved = resolveBlockTimer(block);
+  const hasBlockInterval =
+    !timerDisabled && block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0;
+  const workItems = blockWorkItems(block);
+  const workSubCount = (block.subExercises ?? []).filter(s => s.kind !== 'rest').length;
+  const isCircuit = workSubCount > 0;
+  const inBlockRest = timerDisabled ? 0 : blockInBlockRestSeconds(block);
+  const displayName = blockDisplayName(block);
+  block.sets.forEach((set, roundIndex) => {
+    const activeWorkSeconds = hasBlockInterval
+      ? Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0)
+      : isCircuit
+        ? Math.max(0, ...workItems.map(item => Math.max(0, item.sets[roundIndex]?.workIntervalSec ?? item.sets[roundIndex]?.workSeconds ?? 0)))
+        : Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0);
+
+    let intervalKind: IntervalKind = 'none';
+    let baseSeconds = 0;
+    let restIntervalSec = 0;
+
+    if (resolved.mode === 'interval' && hasBlockInterval) {
+      intervalKind = 'block';
+      baseSeconds = block.roundInterval ?? 0;
+    } else if (resolved.mode === 'work_rest') {
+      const roundRest = isCircuit
+        ? Math.max(0, ...workItems.map(item => Math.max(0, item.sets[roundIndex]?.restIntervalSec ?? 0)))
+        : Math.max(0, set.restIntervalSec ?? 0);
+      restIntervalSec = roundRest + inBlockRest;
+      intervalKind = 'exercise';
+      baseSeconds = activeWorkSeconds + restIntervalSec;
+    } else if (resolved.mode === 'interval') {
+      const roundInterval = isCircuit
+        ? Math.max(0, ...workItems.map(item => Math.max(0, item.sets[roundIndex]?.intervalSec ?? item.sets[roundIndex]?.interval ?? 0)))
+        : Math.max(0, set.intervalSec ?? set.interval ?? 0);
+      intervalKind = 'exercise';
+      baseSeconds = roundInterval + inBlockRest;
+    } else if (!timerDisabled) {
+      // Partial exercise intervals or in-block rest: header block timer stays 'off' (manual),
+      // while explicit intervalSec/interval (never lone restIntervalSec) still informs duration estimation.
+      const fallbackExInterval = isCircuit
+        ? Math.max(0, ...workItems.map(item => Math.max(0, item.sets[roundIndex]?.intervalSec ?? item.sets[roundIndex]?.interval ?? 0)))
+        : Math.max(0, set.intervalSec ?? set.interval ?? 0);
+      baseSeconds = fallbackExInterval + inBlockRest;
+    }
+
+    const label = isCircuit || hasBlockInterval
+      ? `${displayName} · Round ${roundIndex + 1}`
+      : `${block.exercise} · Set ${roundIndex + 1}`;
+    steps.push({
+      blockIndex,
+      blockId: block.id,
+      roundIndex,
+      label,
+      intervalKind,
+      timerMode: resolved.mode,
+      baseSeconds,
+      workSeconds: activeWorkSeconds,
+      ...(restIntervalSec > 0 ? { restIntervalSec } : {}),
+    });
+  });
+
+  const transitionRest =
+    (block.restAfterSeconds !== undefined && block.restAfterSeconds !== null && block.restAfterSeconds > 0 && blockIndex < totalBlocks - 1
+      ? block.restAfterSeconds
+      : 0) + (hasBlockInterval && inBlockRest > 0 ? inBlockRest : 0);
+
+  if (transitionRest > 0) {
+    steps.push({
+      blockIndex,
+      blockId: block.id,
+      roundIndex: -1,
+      label: 'Rest',
+      intervalKind: 'rest',
+      baseSeconds: transitionRest,
+      workSeconds: 0,
+    });
+  }
+  return steps;
+}
+export function estimateBlockSeconds(block: Block, options?: { isLastBlock?: boolean }): number {
+  const totalBlocks = options?.isLastBlock === false ? 2 : 1;
+  return buildBlockSteps(block, 0, totalBlocks).reduce((total, step) => total + stepDurationSeconds(step), 0);
+}
 export function estimateWorkoutSeconds(workout: Workout): number {
-  return sessionSteps(workout).reduce((total, step) => {
-    if (step.intervalKind === 'block' || step.intervalKind === 'rest') return total + Math.max(0, step.baseSeconds);
-    if (step.intervalKind === 'exercise') return total + Math.max(0, step.workSeconds) + Math.max(0, step.baseSeconds);
-    return total + (step.workSeconds > 0 ? step.workSeconds : DEFAULT_UNTIMED_SET_SECONDS);
-  }, 0);
+  return sessionSteps(workout).reduce((total, step) => total + stepDurationSeconds(step), 0);
 }
 export function formatProjectedDuration(seconds: number): string {
   return `Est. ${sessionClock(seconds)}`;
@@ -49,42 +228,9 @@ export type SessionTimerState = {
 export function sessionSteps(workout: Workout): SessionStep[] {
   const steps: SessionStep[] = [];
   workout.blocks.forEach((block, blockIndex) => {
-    const hasBlockInterval = block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0;
-    const isCircuit = (block.subExercises?.length ?? 0) > 0;
-    const displayName = blockDisplayName(block);
-    block.sets.forEach((set, roundIndex) => {
-      const intervalKind: IntervalKind = hasBlockInterval
-        ? 'block'
-        : (!isCircuit && set.interval > 0 ? 'exercise' : 'none');
-      const baseSeconds = hasBlockInterval
-        ? (block.roundInterval ?? 0)
-        : (!isCircuit && set.interval > 0 ? set.interval : 0);
-      const label = isCircuit || hasBlockInterval
-        ? `${displayName} · Round ${roundIndex + 1}`
-        : `${block.exercise} · Set ${roundIndex + 1}`;
-      steps.push({
-        index: steps.length,
-        blockIndex,
-        blockId: block.id,
-        roundIndex,
-        label,
-        intervalKind,
-        baseSeconds,
-        workSeconds: Math.max(0, set.workSeconds),
-      });
+    buildBlockSteps(block, blockIndex, workout.blocks.length).forEach(step => {
+      steps.push({ index: steps.length, ...step });
     });
-    if (block.restAfterSeconds !== undefined && block.restAfterSeconds !== null && block.restAfterSeconds > 0 && blockIndex < workout.blocks.length - 1) {
-      steps.push({
-        index: steps.length,
-        blockIndex,
-        blockId: block.id,
-        roundIndex: -1,
-        label: 'Rest',
-        intervalKind: 'rest',
-        baseSeconds: block.restAfterSeconds,
-        workSeconds: 0,
-      });
-    }
   });
   return steps;
 }
@@ -93,8 +239,8 @@ export function firstIncompleteStepIndex(workout: Workout): number {
   const found = steps.findIndex(step => {
     if (step.intervalKind === 'rest' || step.roundIndex < 0) return false;
     const block = workout.blocks[step.blockIndex];
-    if (!block) return false;
-    return blockItems(block).some(item => {
+    if (!block || isRestBlock(block)) return false;
+    return blockWorkItems(block).some(item => {
       const set = item.sets[step.roundIndex];
       return set ? !set.done : false;
     });
@@ -121,19 +267,53 @@ export function toggleTimerPause(state: SessionTimerState, now: number): Session
   if (state.endedAt !== null) return state;
   return state.pausedAt === null ? { ...state, pausedAt: now } : { ...state, phasePausedMs: state.phasePausedMs + now - state.pausedAt, pausedAt: null };
 }
+export function snapshotSessionTimer(state: SessionTimerState, now: number): SavedTimerSnapshot {
+  const effectiveEnd = state.endedAt ?? now;
+  const totalElapsedMs = Math.max(0, effectiveEnd - state.startedAt);
+  const phaseEnd = state.pausedAt ?? effectiveEnd;
+  const phaseElapsedMs = Math.max(0, phaseEnd - state.phaseStartedAt - state.phasePausedMs);
+  const activePauseMs = state.pausedAt !== null ? Math.max(0, effectiveEnd - state.pausedAt) : 0;
+  return {
+    totalElapsedMs,
+    phaseElapsedMs,
+    phasePausedMs: Math.max(0, state.phasePausedMs + activePauseMs),
+    addedSeconds: Math.max(0, state.addedSeconds),
+    cursor: state.cursor,
+  };
+}
+export function restoreSessionTimer(snapshot: SavedTimerSnapshot, now: number, paused = false): SessionTimerState {
+  const totalElapsedMs = Math.max(0, snapshot.totalElapsedMs);
+  const phaseElapsedMs = Math.max(0, snapshot.phaseElapsedMs);
+  const phasePausedMs = Math.max(0, snapshot.phasePausedMs);
+  return {
+    startedAt: now - totalElapsedMs,
+    phaseStartedAt: now - phaseElapsedMs - phasePausedMs,
+    pausedAt: paused ? now : null,
+    phasePausedMs,
+    addedSeconds: Math.max(0, snapshot.addedSeconds),
+    cursor: snapshot.cursor,
+    endedAt: null,
+  };
+}
 export function addIntervalSeconds(state: SessionTimerState, seconds = 30): SessionTimerState {
   if (state.endedAt !== null || !Number.isFinite(seconds) || seconds <= 0) return state;
   return { ...state, addedSeconds: state.addedSeconds + seconds };
 }
 export function stepTargetSeconds(step: SessionStep | undefined, state: SessionTimerState): number {
-  if (!step || step.intervalKind === 'none') return 0;
+  if (!step || step.intervalKind === 'none' || step.timerMode === 'off') return 0;
   return Math.max(0, step.baseSeconds + state.addedSeconds);
 }
 export function buildStepRestRecord(step: SessionStep, state: SessionTimerState, now: number): StepRestRecord {
   const pausedSeconds = Math.round(timerPausedSeconds(state, now) * 10) / 10;
-  const addedSeconds = step.intervalKind === 'none' ? 0 : Math.max(0, state.addedSeconds);
-  const actualRestSeconds = Math.round((step.baseSeconds + pausedSeconds + addedSeconds) * 10) / 10;
-  return { step, baseSeconds: step.baseSeconds, pausedSeconds, addedSeconds, actualRestSeconds };
+  const isManual = step.intervalKind === 'none' || step.timerMode === 'off';
+  const addedSeconds = isManual ? 0 : Math.max(0, state.addedSeconds);
+  const baseRest = isManual
+    ? 0
+    : step.timerMode === 'work_rest'
+      ? (step.restIntervalSec ?? Math.max(0, step.baseSeconds - step.workSeconds))
+      : step.baseSeconds;
+  const actualRestSeconds = Math.round((baseRest + pausedSeconds + addedSeconds) * 10) / 10;
+  return { step, baseSeconds: baseRest, pausedSeconds, addedSeconds, actualRestSeconds };
 }
 export function nextTimerSegment(state: SessionTimerState, now: number): SessionTimerState {
   return { ...state, cursor: state.cursor + 1, phaseStartedAt: now, phasePausedMs: 0, addedSeconds: 0, pausedAt: state.pausedAt === null ? null : now };
@@ -170,7 +350,7 @@ export function tickSessionTimer(state: SessionTimerState, steps: SessionStep[],
   const expired: StepRestRecord[] = [];
   for (let i = 0; i < steps.length; i++) {
     const step = steps[next.cursor];
-    if (!step || step.intervalKind === 'none') break;
+    if (!step || step.intervalKind === 'none' || step.timerMode === 'off') break;
     const target = stepTargetSeconds(step, next);
     if (target <= 0 || timerElapsed(next, now).phase < target) break;
     const boundary = next.phaseStartedAt + next.phasePausedMs + target * 1000;
@@ -190,14 +370,15 @@ export function applyCompletedStepToWorkout<T extends Workout>(workout: T, recor
   if (record.step.intervalKind === 'rest' || record.step.roundIndex < 0) return workout;
   const next = structuredClone(workout);
   const block = next.blocks[record.step.blockIndex];
-  if (!block) return next;
-  blockItems(block).forEach(item => {
+  if (!block || isRestBlock(block)) return next;
+  blockWorkItems(block).forEach(item => {
     const set = item.sets[record.step.roundIndex];
     if (!set) return;
     if (!set.done) {
       set.done = true;
-      if (set.weight === null && item.percent !== null && athlete) {
-        const computed = workingWeight(item.percent, exerciseMax(athlete.maxes, item.exercise), athlete.roundingIncrement);
+      const effectivePercent = set.percent !== undefined ? set.percent : item.percent;
+      if (set.weight === null && effectivePercent !== null && athlete) {
+        const computed = workingWeight(effectivePercent, exerciseMax(athlete.maxes, item.exercise), athlete.roundingIncrement);
         set.weight = computed;
         set.weightSource = computed !== null ? '1rm' : null;
       }
@@ -205,6 +386,47 @@ export function applyCompletedStepToWorkout<T extends Workout>(workout: T, recor
     set.pausedSeconds = record.pausedSeconds;
     set.addedSeconds = record.addedSeconds;
     set.actualRestSeconds = record.actualRestSeconds;
+  });
+  return next;
+}
+export function endWorkoutSession<T extends Scheduled>(workout: T, timer: SessionTimerState | undefined, now: number): { workout: T; timer: SessionTimerState | undefined } {
+  const next = structuredClone(workout);
+  const endedTimer = timer ? { ...timer, endedAt: timer.endedAt ?? now } : undefined;
+  const totalSeconds = endedTimer ? Math.floor(timerElapsed(endedTimer, now).total) : (next.sessionSeconds ?? 0);
+  next.completed = true;
+  next.completedAt = workout.completed && workout.completedAt ? workout.completedAt : format(new Date(now), "yyyy-MM-dd'T'HH:mm:ssXXX");
+  next.status = 'completed';
+  next.sessionSeconds = totalSeconds;
+  next.savedTimer = null;
+  return { workout: next, timer: endedTimer };
+}
+export function discardWorkoutSession<T extends Scheduled>(workout: T, timer: SessionTimerState | undefined, now: number): T {
+  const next = structuredClone(workout);
+  const savedTimer = timer ? snapshotSessionTimer(timer, now) : (next.savedTimer ?? null);
+  const totalSeconds = timer ? Math.floor(timerElapsed(timer, now).total) : (next.sessionSeconds ?? 0);
+  next.completed = false;
+  next.completedAt = null;
+  next.status = 'in_progress';
+  next.sessionSeconds = totalSeconds;
+  next.savedTimer = savedTimer;
+  return next;
+}
+export function resetWorkoutProgress<T extends Scheduled>(workout: T): T {
+  const next = structuredClone(workout);
+  next.completed = false;
+  next.completedAt = null;
+  next.status = 'not_started';
+  delete next.sessionSeconds;
+  next.savedTimer = null;
+  next.blocks.forEach(block => {
+    blockWorkItems(block).forEach(item => {
+      item.sets.forEach(set => {
+        set.done = false;
+        delete set.actualRestSeconds;
+        delete set.pausedSeconds;
+        delete set.addedSeconds;
+      });
+    });
   });
   return next;
 }

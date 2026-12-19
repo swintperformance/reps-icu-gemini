@@ -4,6 +4,7 @@ import { ArrowRight, CheckCircle2, KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
 import { validatePasswordReset } from '@/lib/auth';
+import { friendlyAuthError } from '@/lib/supabase-errors';
 import { pageHead } from '@/lib/page-head';
 
 export const Route = createFileRoute('/reset-password')({
@@ -61,12 +62,14 @@ function ResetPasswordPage() {
     try {
       const { error: updateError } = await supabase.auth.updateUser({ password });
       if (updateError) {
-        setError(updateError.message);
+        setError(friendlyAuthError('reset', updateError));
         return;
       }
       setDone(true);
       setPassword('');
       setConfirmPassword('');
+    } catch (err) {
+      setError(friendlyAuthError('reset', err));
     } finally {
       setSubmitting(false);
     }
@@ -106,11 +109,11 @@ function ResetPasswordPage() {
             )}
             <div className="field">
               <label htmlFor="reset-password">New password</label>
-              <input id="reset-password" className="input" type="password" autoComplete="new-password" placeholder="At least 6 characters" value={password} onChange={(e) => setPassword(e.target.value)} required />
+              <input suppressHydrationWarning id="reset-password" className="input" type="password" autoComplete="new-password" placeholder="At least 6 characters" value={password} onChange={(e) => setPassword(e.target.value)} required />
             </div>
             <div className="field">
               <label htmlFor="reset-confirm">Confirm new password</label>
-              <input id="reset-confirm" className="input" type="password" autoComplete="new-password" placeholder="Re-enter password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
+              <input suppressHydrationWarning id="reset-confirm" className="input" type="password" autoComplete="new-password" placeholder="Re-enter password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
             </div>
             <Button type="submit" disabled={submitting} className="w-full">
               {submitting ? 'Updating password…' : 'Update password'}

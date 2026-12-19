@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Pause, Play } from 'lucide-react';
+import { ChevronRight, CheckCheck, Pause, Play, RotateCcw } from 'lucide-react';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { useTraining } from './training-context';
 import {
@@ -44,11 +54,21 @@ type SessionTimerProps = {
   steps: SessionStep[];
   activeStep: SessionStep | undefined;
   onCompleteSteps: (records: StepRestRecord[]) => void;
+  onEndWorkout?: () => void;
+  onDiscardWorkout?: () => void;
 };
 
-export function SessionTimer({ workout, steps, activeStep, onCompleteSteps }: SessionTimerProps) {
+export function SessionTimer({
+  workout,
+  steps,
+  activeStep,
+  onCompleteSteps,
+  onEndWorkout,
+  onDiscardWorkout,
+}: SessionTimerProps) {
   const t = useTraining();
   const [now, setNow] = useState<number | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'end' | 'discard' | null>(null);
   const state = t.timers[workout.id];
   const stepsRef = useRef(steps);
   const stateRef = useRef(state);
@@ -88,22 +108,41 @@ export function SessionTimer({ workout, steps, activeStep, onCompleteSteps }: Se
   const pausedSec = state && now !== null ? timerPausedSeconds(state, now) : 0;
   const addedSec = state?.addedSeconds ?? 0;
   const isFinished = workout.completed || (state !== undefined && state.endedAt !== null);
-  const hasInterval = !isFinished && activeStep !== undefined && activeStep.intervalKind !== 'none';
-  const isPaused = hasInterval && state !== undefined && state.pausedAt !== null;
+  const hasInterval = !isFinished && activeStep !== undefined && activeStep.intervalKind !== 'none' && activeStep.timerMode !== 'off';
+  const isPaused = !isFinished && state !== undefined && state.pausedAt !== null;
   const targetSec = state ? stepTargetSeconds(activeStep, state) : (activeStep?.baseSeconds ?? 0);
-  const remainingSec = hasInterval ? Math.max(0, targetSec - elapsed.phase) : 0;
+  const isWorkRestStep =
+    hasInterval &&
+    activeStep !== undefined &&
+    activeStep.timerMode === 'work_rest' &&
+    activeStep.workSeconds > 0;
+  const isWorkPhase = isWorkRestStep && elapsed.phase < activeStep.workSeconds;
+  const remainingSec = hasInterval
+    ? isWorkPhase
+      ? Math.max(0, activeStep.workSeconds - elapsed.phase)
+      : Math.max(0, targetSec - elapsed.phase)
+    : 0;
 
-  const handlePauseToggle = () => {
-    if (!hasInterval) return;
+  const handlePause = () => {
+    if (isFinished) return;
     t.setTimers(prev => {
       const current = prev[workout.id];
-      if (!current || current.endedAt !== null) return prev;
+      if (!current || current.endedAt !== null || current.pausedAt !== null) return prev;
+      return { ...prev, [workout.id]: toggleTimerPause(current, Date.now()) };
+    });
+  };
+
+  const handleResume = () => {
+    setConfirmAction(null);
+    t.setTimers(prev => {
+      const current = prev[workout.id];
+      if (!current || current.endedAt !== null || current.pausedAt === null) return prev;
       return { ...prev, [workout.id]: toggleTimerPause(current, Date.now()) };
     });
   };
 
   const handleAdd30 = () => {
-    if (!hasInterval) return;
+    if (!hasInterval || isPaused) return;
     t.setTimers(prev => {
       const current = prev[workout.id];
       if (!current || current.endedAt !== null) return prev;
@@ -112,6 +151,7 @@ export function SessionTimer({ workout, steps, activeStep, onCompleteSteps }: Se
   };
 
   const handleNext = () => {
+    if (isPaused) return;
     const current = stateRef.current;
     if (!current || current.endedAt !== null) return;
     const { state: next, completedStep } = advanceSessionStep(current, stepsRef.current, Date.now());
@@ -125,12 +165,16 @@ export function SessionTimer({ workout, steps, activeStep, onCompleteSteps }: Se
   const phaseTitle = isFinished
     ? 'Finished'
     : !activeStep
-      ? 'Complete'
+      ? (isPaused ? 'Interval · Paused' : 'Complete')
       : activeStep.intervalKind === 'rest'
         ? (isPaused ? 'Rest · Paused' : 'Rest')
-        : hasInterval
-          ? (isPaused ? 'Interval · Paused' : 'Interval')
-          : 'Interval';
+        : isWorkRestStep
+          ? isWorkPhase
+            ? (isPaused ? 'Work · Paused' : 'Work')
+            : (isPaused ? 'Rest · Paused' : 'Rest')
+          : hasInterval
+            ? (isPaused ? 'Interval · Paused' : 'Interval')
+            : (isPaused ? 'Interval · Paused' : 'Interval');
 
   return (
     <section className="session-timer" aria-label="Session timer">
@@ -147,39 +191,82 @@ export function SessionTimer({ workout, steps, activeStep, onCompleteSteps }: Se
         </div>
       </div>
 
-      {!isFinished && activeStep && (
-        <div className="timer-controls">
-          {hasInterval && (
-            <>
-              <Button variant="ghost"
-                type="button"
-                className={`timer-pill ${isPaused ? 'timer-pill-paused' : ''}`}
-                aria-label={isPaused ? 'Resume interval' : 'Pause interval'}
-                onClick={handlePauseToggle}
-              >
-                {isPaused ? <Play size={15} fill="currentColor" /> : <Pause size={15} fill="currentColor" />}
-                {isPaused ? 'Resume' : 'Pause'}
-              </Button>
-              <Button variant="ghost"
-                type="button"
-                className="timer-pill timer-pill-compact"
-                aria-label="Add 30 seconds"
-                onClick={handleAdd30}
-              >
-                +30s
-              </Button>
-            </>
-          )}
-          <Button variant="ghost" type="button" className="timer-pill" aria-label="Next step" onClick={handleNext}>
-            Next
-            <ChevronRight size={16} />
-          </Button>
+      {!isFinished && isPaused && (
+        <div className="pause-menu" role="region" aria-label="Paused workout menu" data-testid="pause-menu">
+          <div className="pause-menu-status">
+            <strong>Workout paused</strong>
+            <span>Session timer keeps running · Interval frozen</span>
+          </div>
+          <div className="pause-menu-actions">
+            <Button
+              variant="ghost"
+              type="button"
+              className="timer-pill pause-menu-resume"
+              aria-label="Resume"
+              onClick={handleResume}
+            >
+              <Play size={15} fill="currentColor" />
+              Resume
+            </Button>
+            <Button
+              variant="ghost"
+              type="button"
+              className="timer-pill"
+              aria-label="End"
+              onClick={() => setConfirmAction('end')}
+            >
+              <CheckCheck size={15} />
+              End
+            </Button>
+            <Button
+              variant="ghost"
+              type="button"
+              className="timer-pill pause-menu-discard"
+              aria-label="Discard"
+              onClick={() => setConfirmAction('discard')}
+            >
+              <RotateCcw size={15} />
+              Discard
+            </Button>
+          </div>
         </div>
       )}
 
-      {hasInterval && (pausedSec >= 1 || addedSec > 0) && (
+      {!isFinished && !isPaused && (
+        <div className="timer-controls">
+          <Button
+            variant="ghost"
+            type="button"
+            className="timer-pill"
+            aria-label="Pause interval"
+            onClick={handlePause}
+          >
+            <Pause size={15} fill="currentColor" />
+            Pause
+          </Button>
+          {hasInterval && (
+            <Button
+              variant="ghost"
+              type="button"
+              className="timer-pill timer-pill-compact"
+              aria-label="Add 30 seconds"
+              onClick={handleAdd30}
+            >
+              +30s
+            </Button>
+          )}
+          {activeStep && (
+            <Button variant="ghost" type="button" className="timer-pill" aria-label="Next step" onClick={handleNext}>
+              Next
+              <ChevronRight size={16} />
+            </Button>
+          )}
+        </div>
+      )}
+
+      {(hasInterval || isPaused) && (pausedSec >= 1 || addedSec > 0) && (
         <div className="timer-subbar">
-          <span className="truncate">{activeStep?.label}</span>
+          <span className="truncate">{activeStep?.label ?? workout.name}</span>
           <span className="timer-meta" data-testid="interval-extra">
             {addedSec > 0 ? `+${addedSec}s added` : ''}
             {addedSec > 0 && pausedSec >= 1 ? ' · ' : ''}
@@ -187,6 +274,34 @@ export function SessionTimer({ workout, steps, activeStep, onCompleteSteps }: Se
           </span>
         </div>
       )}
+
+      <AlertDialog open={confirmAction !== null} onOpenChange={open => { if (!open) setConfirmAction(null); }}>
+        <AlertDialogContent className="z-[70] max-w-[360px] rounded-xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmAction === 'end' ? 'End workout?' : 'Discard workout?'}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmAction === 'end'
+                ? 'Are you sure? Your workout is not yet complete.'
+                : 'Are you sure? You will have the option to start over or resume from where you left off later.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setConfirmAction(null)}>No</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const action = confirmAction;
+                setConfirmAction(null);
+                if (action === 'end') onEndWorkout?.();
+                else if (action === 'discard') onDiscardWorkout?.();
+              }}
+            >
+              Yes
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

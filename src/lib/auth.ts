@@ -1,4 +1,5 @@
-export type AppRole = 'coach' | 'athlete';
+export type AppRole = 'coach' | 'athlete' | 'both';
+export type ViewRole = 'coach' | 'athlete';
 export const VALID_APP_PATHS = [
   '/',
   '/athletes',
@@ -6,6 +7,8 @@ export const VALID_APP_PATHS = [
   '/programs',
   '/workouts',
   '/exercises',
+  '/blocks',
+  '/reports',
   '/athlete',
   '/settings',
 ] as const;
@@ -43,18 +46,45 @@ export function normalizeWeightUnit(value: string | null | undefined): 'lb' | 'k
   return value === 'kg' ? 'kg' : 'lb';
 }
 
-export function resolveEffectiveRole(roles: readonly AppRole[], fallbackProfileRole?: string | null): AppRole {
-  if (roles.includes('coach')) return 'coach';
-  if (roles.includes('athlete')) return 'athlete';
-  return fallbackProfileRole === 'coach' ? 'coach' : 'athlete';
+export function resolveEffectiveRole(
+  roles: readonly string[],
+  fallbackProfileRole?: string | null,
+): AppRole {
+  const normalizedRoles = roles.map((r) => r.trim().toLowerCase());
+  const normalizedProfile = fallbackProfileRole?.trim().toLowerCase() ?? '';
+  const hasCoach = normalizedRoles.includes('coach');
+  const hasAthlete = normalizedRoles.includes('athlete');
+
+  if (hasCoach && hasAthlete) return 'both';
+  if (hasCoach) return normalizedProfile === 'both' ? 'both' : 'coach';
+  if (hasAthlete) return 'athlete';
+  if (normalizedProfile === 'both') return 'both';
+  return normalizedProfile === 'coach' ? 'coach' : 'athlete';
+}
+
+export function canSwitchRoleFor(role: AppRole | null | undefined): boolean {
+  return role === 'both';
+}
+
+export function defaultViewRoleFor(role: AppRole | null | undefined): ViewRole {
+  return role === 'coach' || role === 'both' ? 'coach' : 'athlete';
+}
+
+export function roleDisplayLabel(role: AppRole): string {
+  if (role === 'both') return 'Coach & Athlete';
+  if (role === 'coach') return 'Coach';
+  return 'Athlete';
 }
 
 export function resolvePostAuthPath(role: AppRole, requestedRedirect?: string | null): AppPath {
-  const fallback: AppPath = role === 'coach' ? '/' : '/athlete';
+  const fallback: AppPath = role === 'athlete' ? '/athlete' : '/';
   if (!requestedRedirect) return fallback;
   const trimmed = requestedRedirect.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return fallback;
   const pathname = trimmed.split(/[?#]/)[0] ?? '';
+  if (role === 'athlete' && pathname !== '/athlete' && pathname !== '/settings') {
+    return '/athlete';
+  }
   return (VALID_APP_PATHS as readonly string[]).includes(pathname) ? (pathname as AppPath) : fallback;
 }
 

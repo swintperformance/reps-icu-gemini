@@ -5,23 +5,31 @@ import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import type { Database } from '@/integrations/supabase/types';
 import {
+  canSwitchRoleFor,
+  defaultViewRoleFor,
   normalizeRoundingIncrement,
   normalizeWeightUnit,
   resolveEffectiveRole,
   type AppRole,
   type ProfileUpdateInput,
   type UserProfile,
+  type ViewRole,
 } from '@/lib/auth';
+import { friendlySupabaseError, isSessionMissingError } from '@/lib/supabase-errors';
 
 interface AuthContextValue {
   loading: boolean;
+  authError: string | null;
+  clearAuthError: () => void;
   user: User | null;
   profile: UserProfile | null;
   role: AppRole | null;
+  activeViewRole: ViewRole;
+  setActiveViewRole: (next: ViewRole) => void;
+  canSwitchRole: boolean;
   isAuthenticated: boolean;
   isCoach: boolean;
-  demoMode: boolean;
-  setDemoMode: (enabled: boolean) => void;
+  isAthlete: boolean;
   refreshProfile: () => Promise<UserProfile | null>;
   updateProfile: (input: ProfileUpdateInput) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
@@ -29,29 +37,41 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-async function fetchUserProfile(user: User): Promise<UserProfile> {
-  const [{ data: profileRow }, { data: roleRows }] = await Promise.all([
-    supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
-    supabase.from('user_roles').select('role').eq('user_id', user.id),
-  ]);
+async function fetchUserProfile(
+  user: User,
+): Promise<{ profile: UserProfile; error: string | null }> {
+  const [{ data: profileRow, error: profileError }, { data: roleRows, error: rolesError }] =
+    await Promise.all([
+      supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+      supabase.from('user_roles').select('role').eq('user_id', user.id),
+    ]);
 
-  const roles = (roleRows ?? []).map((row) => row.role as AppRole);
+  const firstError = profileError
+    ? friendlySupabaseError('load your profile', profileError)
+    : rolesError
+      ? friendlySupabaseError('check your account permissions', rolesError)
+      : null;
+
+  const roles = (roleRows ?? []).map((row) => String(row.role));
   const effectiveRole = resolveEffectiveRole(roles, profileRow?.role ?? null);
   const metadataName = typeof user.user_metadata?.['full_name'] === 'string' ? user.user_metadata['full_name'] : '';
   const fallbackName = metadataName.trim() || user.email?.split('@')[0] || 'Member';
 
   return {
-    id: user.id,
-    email: profileRow?.email || user.email || '',
-    fullName: profileRow?.full_name || fallbackName,
-    role: effectiveRole,
-    coachId: profileRow?.coach_id ?? null,
-    dateOfBirth: profileRow?.date_of_birth ?? null,
-    bodyweight: profileRow?.bodyweight != null ? Number(profileRow.bodyweight) : null,
-    weightUnit: normalizeWeightUnit(profileRow?.weight_unit),
-    weightRoundingIncrement: normalizeRoundingIncrement(profileRow?.weight_rounding_increment),
-    personalToleranceThreshold:
-      profileRow?.personal_tolerance_threshold != null ? Number(profileRow.personal_tolerance_threshold) : null,
+    profile: {
+      id: user.id,
+      email: profileRow?.email || user.email || '',
+      fullName: profileRow?.full_name || fallbackName,
+      role: effectiveRole,
+      coachId: profileRow?.coach_id ?? null,
+      dateOfBirth: profileRow?.date_of_birth ?? null,
+      bodyweight: profileRow?.bodyweight != null ? Number(profileRow.bodyweight) : null,
+      weightUnit: normalizeWeightUnit(profileRow?.weight_unit),
+      weightRoundingIncrement: normalizeRoundingIncrement(profileRow?.weight_rounding_increment),
+      personalToleranceThreshold:
+        profileRow?.personal_tolerance_threshold != null ? Number(profileRow.personal_tolerance_threshold) : null,
+    },
+    error: firstError,
   };
 }
 
@@ -61,25 +81,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [demoMode, setDemoModeState] = useState(true);
+  const [activeViewRole, setActiveViewRoleState] = useState<ViewRole>('coach');
 
-  const syncAuthUser = useCallback(async (preserveDemoToggle = false): Promise<UserProfile | null> => {
+  const clearAuthError = useCallback(() => setAuthError(null), []);
+
+  const syncAuthUser = useCallback(async (preserveViewRole = false): Promise<UserProfile | null> => {
     try {
       const { data, error } = await supabase.auth.getUser();
       if (error || !data.user) {
+        if (error && !isSessionMissingError(error)) {
+          setAuthError(friendlySupabaseError('verify your sign-in session', error));
+        } else {
+          setAuthError(null);
+        }
         setUser(null);
         setProfile(null);
-        setDemoModeState(true);
+        setActiveViewRoleState('athlete');
         return null;
       }
-      const loaded = await fetchUserProfile(data.user);
+      const { profile: loaded, error: profileLoadError } = await fetchUserProfile(data.user);
+      setAuthError(profileLoadError);
       setUser(data.user);
       setProfile(loaded);
-      if (!preserveDemoToggle) setDemoModeState(false);
+      if (!preserveViewRole || loaded.role !== 'both') {
+        setActiveViewRoleState(defaultViewRoleFor(loaded.role));
+      }
       return loaded;
-    } catch {
+    } catch (err) {
+      setAuthError(friendlySupabaseError('load your account', err));
       setUser(null);
       setProfile(null);
       return null;
@@ -101,7 +133,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === 'SIGNED_OUT') {
         setUser(null);
         setProfile(null);
-        setDemoModeState(true);
+        setAuthError(null);
+        setActiveViewRoleState('athlete');
         setLoading(false);
         return;
       }
@@ -117,11 +150,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshProfile = useCallback(async () => syncAuthUser(true), [syncAuthUser]);
 
-  const setDemoMode = useCallback(
-    (enabled: boolean) => {
-      setDemoModeState(user ? enabled : true);
+  const role = profile?.role ?? null;
+  const canSwitchRole = canSwitchRoleFor(role);
+
+  const setActiveViewRole = useCallback(
+    (next: ViewRole) => {
+      if (role !== 'both') return;
+      setActiveViewRoleState(next);
     },
-    [user],
+    [role],
   );
 
   const updateProfile = useCallback(
@@ -139,37 +176,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         payload.personal_tolerance_threshold = input.personalToleranceThreshold;
       }
 
-      const { error } = await supabase.from('profiles').update(payload).eq('id', user.id);
-      if (error) return { error: error.message };
-      await syncAuthUser(true);
-      return { error: null };
+      try {
+        const { error } = await supabase.from('profiles').update(payload).eq('id', user.id);
+        if (error) {
+          const message = friendlySupabaseError('save your profile', error);
+          setAuthError(message);
+          return { error: message };
+        }
+        setAuthError(null);
+        await syncAuthUser(true);
+        return { error: null };
+      } catch (err) {
+        const message = friendlySupabaseError('save your profile', err);
+        setAuthError(message);
+        return { error: message };
+      }
     },
     [syncAuthUser, user],
   );
 
   const signOut = useCallback(async () => {
-    await queryClient.cancelQueries();
-    queryClient.clear();
-    await supabase.auth.signOut();
-    setUser(null);
-    setProfile(null);
-    setDemoModeState(true);
-    await navigate({ to: '/auth', replace: true });
+    try {
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        setAuthError(friendlySupabaseError('sign you out', error));
+        return;
+      }
+      setUser(null);
+      setProfile(null);
+      setAuthError(null);
+      setActiveViewRoleState('athlete');
+      await navigate({ to: '/auth', replace: true });
+    } catch (err) {
+      setAuthError(friendlySupabaseError('sign you out', err));
+    }
   }, [navigate, queryClient]);
 
-  const role = profile?.role ?? null;
+  const effectiveViewRole: ViewRole = role === 'both' ? activeViewRole : defaultViewRoleFor(role);
 
   return (
     <AuthContext.Provider
       value={{
         loading,
+        authError,
+        clearAuthError,
         user,
         profile,
         role,
+        activeViewRole: effectiveViewRole,
+        setActiveViewRole,
+        canSwitchRole,
         isAuthenticated: Boolean(user),
-        isCoach: role === 'coach',
-        demoMode,
-        setDemoMode,
+        isCoach: role === 'coach' || (role === 'both' && effectiveViewRole === 'coach'),
+        isAthlete: role === 'athlete' || (role === 'both' && effectiveViewRole === 'athlete'),
         refreshProfile,
         updateProfile,
         signOut,

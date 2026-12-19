@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Pencil } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Clock3, Pencil } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import {
@@ -265,12 +265,13 @@ export function CalendarMesocycleZoom({
                       <button
                         key={session.id}
                         type="button"
-                        className={`mesocycle-card mesocycle-card-button ${session.completed ? 'workout-completed' : ''}`}
+                        className={`mesocycle-card mesocycle-card-button ${session.completed ? 'workout-completed' : session.status === 'in_progress' ? 'workout-in-progress' : ''}`}
                         onClick={() => onOpenSession(structuredClone(session))}
                       >
                         <div className="flex items-center justify-between gap-1">
                           <strong>
                             {session.completed && <Check size={10} className="inline mr-1" />}
+                            {!session.completed && session.status === 'in_progress' && <Clock3 size={10} className="inline mr-1" />}
                             {session.name}
                           </strong>
                           <span className="text-[9px] text-muted-foreground">{format(parseISO(session.date), 'MMM d')}</span>

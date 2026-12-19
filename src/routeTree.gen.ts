@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AthleteRouteImport } from './routes/athlete'
 import { Route as AthletesRouteImport } from './routes/athletes'
 import { Route as AuthRouteImport } from './routes/auth'
+import { Route as BlocksRouteImport } from './routes/blocks'
 import { Route as CalendarRouteImport } from './routes/calendar'
 import { Route as ExercisesRouteImport } from './routes/exercises'
 import { Route as ProgramsRouteImport } from './routes/programs'
@@ -38,6 +39,11 @@ const AthletesRoute = AthletesRouteImport.update({
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BlocksRoute = BlocksRouteImport.update({
+  id: '/blocks',
+  path: '/blocks',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CalendarRoute = CalendarRouteImport.update({
@@ -76,6 +82,7 @@ export interface FileRoutesByFullPath {
   '/athlete': typeof AthleteRoute
   '/athletes': typeof AthletesRoute
   '/auth': typeof AuthRoute
+  '/blocks': typeof BlocksRoute
   '/calendar': typeof CalendarRoute
   '/exercises': typeof ExercisesRoute
   '/programs': typeof ProgramsRoute
@@ -88,6 +95,7 @@ export interface FileRoutesByTo {
   '/athlete': typeof AthleteRoute
   '/athletes': typeof AthletesRoute
   '/auth': typeof AuthRoute
+  '/blocks': typeof BlocksRoute
   '/calendar': typeof CalendarRoute
   '/exercises': typeof ExercisesRoute
   '/programs': typeof ProgramsRoute
@@ -101,6 +109,7 @@ export interface FileRoutesById {
   '/athlete': typeof AthleteRoute
   '/athletes': typeof AthletesRoute
   '/auth': typeof AuthRoute
+  '/blocks': typeof BlocksRoute
   '/calendar': typeof CalendarRoute
   '/exercises': typeof ExercisesRoute
   '/programs': typeof ProgramsRoute
@@ -115,6 +124,7 @@ export interface FileRouteTypes {
     | '/athlete'
     | '/athletes'
     | '/auth'
+    | '/blocks'
     | '/calendar'
     | '/exercises'
     | '/programs'
@@ -127,6 +137,7 @@ export interface FileRouteTypes {
     | '/athlete'
     | '/athletes'
     | '/auth'
+    | '/blocks'
     | '/calendar'
     | '/exercises'
     | '/programs'
@@ -139,6 +150,7 @@ export interface FileRouteTypes {
     | '/athlete'
     | '/athletes'
     | '/auth'
+    | '/blocks'
     | '/calendar'
     | '/exercises'
     | '/programs'
@@ -152,6 +164,7 @@ export interface RootRouteChildren {
   AthleteRoute: typeof AthleteRoute
   AthletesRoute: typeof AthletesRoute
   AuthRoute: typeof AuthRoute
+  BlocksRoute: typeof BlocksRoute
   CalendarRoute: typeof CalendarRoute
   ExercisesRoute: typeof ExercisesRoute
   ProgramsRoute: typeof ProgramsRoute
@@ -188,6 +201,13 @@ declare module '@tanstack/react-router' {
       path: '/auth'
       fullPath: '/auth'
       preLoaderRoute: typeof AuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/blocks': {
+      id: '/blocks'
+      path: '/blocks'
+      fullPath: '/blocks'
+      preLoaderRoute: typeof BlocksRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/calendar': {
@@ -240,6 +260,7 @@ const rootRouteChildren: RootRouteChildren = {
   AthleteRoute: AthleteRoute,
   AthletesRoute: AthletesRoute,
   AuthRoute: AuthRoute,
+  BlocksRoute: BlocksRoute,
   CalendarRoute: CalendarRoute,
   ExercisesRoute: ExercisesRoute,
   ProgramsRoute: ProgramsRoute,
