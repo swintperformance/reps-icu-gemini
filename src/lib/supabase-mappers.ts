@@ -37,6 +37,7 @@ export interface SupabaseExerciseRow {
   f_bw?: number | string | null;
   base_intensity?: number | string | null;
   default_plyo_rating: number | string | null;
+  requires_weight?: boolean | null;
   default_load_type?: string | null;
   default_reps?: string | null;
   default_rest_seconds?: number | string | null;
@@ -51,6 +52,8 @@ export interface SupabaseProfileRow {
   full_name: string | null;
   role: string | null;
   coach_id: string | null;
+  invite_code?: string | null;
+  coach_invite_code?: string | null;
   date_of_birth: string | null;
   bodyweight: number | string | null;
   weight_unit: string | null;
@@ -106,6 +109,8 @@ export interface SupabaseScheduledWorkoutRow {
   elapsed_seconds: number | string | null;
   paused_seconds: number | string | null;
   completed_at: string | null;
+  source_type?: string | null;
+  assigned_by_coach_id?: string | null;
 }
 
 export interface SupabaseMaxReviewQueueRow {
@@ -173,9 +178,9 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
   const rawMode = row.default_effort_mode?.trim().toUpperCase();
   const eTier = toFiniteNumber(row.e_tier) ?? defaults.eTier;
   const mTier = toFiniteNumber(row.m_tier) ?? defaults.mTier;
-  const isPrep = eTier === 0;
+  const isPrep = eTier === 0 || rawMode === "MP";
   const effortMode =
-    rawMode === "ME" || rawMode === "DE" || rawMode === "RE"
+    rawMode === "ME" || rawMode === "DE" || rawMode === "RE" || rawMode === "MP"
       ? rawMode
       : effortLabelToMode(defaults.defaultEffort).effortMode;
 
@@ -209,6 +214,9 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
     isStock: row.coach_id === null,
     defaultEffort: modeToDefaultEffort(effortMode, isPrep),
     loadBasis: normalizeLoadBasis(row.default_load_type, defaults.loadBasis),
+    ...(row.requires_weight !== undefined && row.requires_weight !== null
+      ? { requiresWeight: Boolean(row.requires_weight) }
+      : {}),
     defaultLoadType: row.default_load_type ?? null,
     defaultReps: row.default_reps ?? null,
     defaultRestSeconds,
@@ -245,6 +253,7 @@ export function mapExerciseToSupabasePayload(ex: Exercise, coachId: string) {
     rep_multiplier: ex.repMultiplier && ex.repMultiplier > 0 ? ex.repMultiplier : 1,
     base_intensity: ex.baseIntensity ?? null,
     default_plyo_rating: ex.plyoRating ?? null,
+    ...(ex.requiresWeight !== undefined ? { requires_weight: Boolean(ex.requiresWeight) } : {}),
     default_load_type: ex.defaultLoadType ?? ex.loadBasis,
     default_reps: ex.defaultReps ?? null,
     default_rest_seconds: ex.defaultRestSeconds ?? null,
@@ -430,6 +439,10 @@ export function mapScheduledWorkoutRow(
     ...(row.week_number > 0 ? { weekNumber: row.week_number } : {}),
     ...(row.mesocycle_index > 0 ? { mesocycleIndex: row.mesocycle_index } : {}),
     ...(row.day_slot ? { daySlot: row.day_slot } : {}),
+    ...(row.source_type === "coach_assigned" || row.source_type === "personal_draft"
+      ? { sourceType: row.source_type }
+      : {}),
+    ...(row.assigned_by_coach_id ? { assignedByCoachId: row.assigned_by_coach_id } : {}),
   };
 }
 

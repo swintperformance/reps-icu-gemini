@@ -19,6 +19,7 @@ export {
   createCustomExerciseRecord,
   duplicateExerciseInLibrary,
   effortLabelToMode,
+  exerciseRequiresWeight,
   findExerciseInLibrary,
   inferExerciseDefaultsFromName,
   inferImplementCountFromName,
@@ -50,7 +51,7 @@ export const MESOCYCLE_BOUNDARY_NEXT = "Future weeks have not yet been created";
 export const ONE_RM_APPROVAL_THRESHOLD_PCT = 3;
 
 export type WeightSource = "1rm" | "manual" | null;
-export type BuilderEffortMode = "ME" | "RE" | "DE";
+export type BuilderEffortMode = "ME" | "RE" | "DE" | "MP";
 export type BuilderDeSubType = "DE_loaded" | "DE_plyo" | "DE_ballistic";
 export type ExerciseAttributeKey =
   | "percent"
@@ -232,6 +233,8 @@ export type Scheduled = Workout & {
   loggedBlocks?: Block[];
   plannedStress?: ScheduledStressTotals;
   completedStress?: ScheduledStressTotals | null;
+  sourceType?: "coach_assigned" | "personal_draft";
+  assignedByCoachId?: string | null;
 };
 
 export function age(dob: string, today = new Date()) {
@@ -386,6 +389,9 @@ export function resolveAutoProjectedRir(
   }
   const safeReps = Math.max(1, set.reps);
   const safeIndex = Math.max(0, setIndex);
+  if (effortMode === "MP") {
+    return 5;
+  }
   if (effortMode === "DE") {
     const base = pct !== null && Number.isFinite(pct) ? (pct >= 80 ? 2 : pct >= 65 ? 3 : 4) : 5;
     return Math.round(Math.max(1, base - 0.25 * safeIndex) * 2) / 2;
@@ -1198,16 +1204,36 @@ export function updateBlockItemSet(
       updated.reps = Math.max(0, Math.round(patch.reps));
     }
     if (patch.workSeconds !== undefined && Number.isFinite(patch.workSeconds)) {
-      updated.workSeconds = Math.max(0, Math.round(patch.workSeconds));
+      const nextWork = Math.max(0, Math.round(patch.workSeconds));
+      updated.workSeconds = nextWork;
+      if (nextWork > 0) {
+        updated.workIntervalSec = nextWork;
+        if (updated.restIntervalSec && updated.restIntervalSec > 0) {
+          updated.intervalSec = nextWork + updated.restIntervalSec;
+          updated.interval = updated.intervalSec;
+        }
+      } else {
+        delete updated.workIntervalSec;
+      }
       if (patch.reps === undefined && !target.attributes?.includes("reps")) {
         updated.reps = 1;
       }
     }
     if (patch.intervalSeconds !== undefined && Number.isFinite(patch.intervalSeconds)) {
-      updated.interval = Math.max(0, Math.round(patch.intervalSeconds));
+      const nextInt = Math.max(0, Math.round(patch.intervalSeconds));
+      updated.interval = nextInt;
+      if (nextInt > 0) updated.intervalSec = nextInt;
+      else delete updated.intervalSec;
     }
     if (patch.restIntervalSeconds !== undefined && Number.isFinite(patch.restIntervalSeconds)) {
-      updated.restIntervalSec = Math.max(0, Math.round(patch.restIntervalSeconds));
+      const nextRest = Math.max(0, Math.round(patch.restIntervalSeconds));
+      updated.restIntervalSec = nextRest;
+      const activeWork = updated.workIntervalSec ?? updated.workSeconds ?? 0;
+      if (activeWork > 0 && nextRest > 0) {
+        updated.workIntervalSec = activeWork;
+        updated.intervalSec = activeWork + nextRest;
+        updated.interval = updated.intervalSec;
+      }
     }
     if (patch.clearRir) {
       delete updated.rir;

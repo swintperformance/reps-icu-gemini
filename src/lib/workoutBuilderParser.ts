@@ -1,12 +1,18 @@
 import { estimateSetRirWithDrift, inferExerciseMetadata } from "./strengthWorkload";
 import { calculateWorkload, type Workload } from "./strength-workload-adapter";
 import {
+  DEFAULT_MP_REST_SECONDS,
+  DEFAULT_MP_WORK_SECONDS,
+  normalizeWorkRestInterval,
+} from "./session-timer";
+import {
   applyAthleteWeights,
   blockItems,
   blockWorkItems,
   cloneWorkout,
   effortLabelToMode,
   exerciseMax,
+  exerciseRequiresWeight,
   findExerciseInLibrary,
   inferImplementCountFromName,
   isRestBlock,
@@ -182,7 +188,7 @@ export function parseTagTokens(rawTagStrings: string[]): ParsedTagMetadata {
       .filter(Boolean);
     for (const token of tokens) {
       const upper = token.toUpperCase().replace(/-/g, "_");
-      if (upper === "ME" || upper === "RE" || upper === "DE") {
+      if (upper === "ME" || upper === "RE" || upper === "DE" || upper === "MP") {
         result.effortMode = upper;
         continue;
       }
@@ -339,7 +345,9 @@ export function resolveExerciseMetadataForBuilder(
   let effortMode: BuilderEffortMode = inferred.defaultEffortMode;
   if (saved) {
     effortMode = effortLabelToMode(saved.defaultEffort).effortMode;
-  } else if (/chop|stretch|mobility|windmill|plank|carry|pallof/i.test(nameLower)) {
+  } else if (/stretch|mobility|warm[- ]?up|warmup|movement prep|windmill/i.test(nameLower)) {
+    effortMode = "MP";
+  } else if (/chop|plank|carry|pallof/i.test(nameLower)) {
     effortMode = "RE";
   }
   if (tags.effortMode) {
@@ -1457,7 +1465,11 @@ export const EFFORT_PRESET_OPTIONS: {
     label: "Repetition Effort",
     defaultAttributes: ["weight", "reps", "interval"],
   },
-  { key: "movement", label: "Movement", defaultAttributes: ["reps", "interval"] },
+  {
+    key: "movement",
+    label: "Movement Prep (MP)",
+    defaultAttributes: ["time", "interval", "restInterval"],
+  },
 ];
 
 export const EXERCISE_ATTRIBUTE_OPTIONS: {
@@ -1499,6 +1511,8 @@ export function inferEffortPresetFromItem(item: {
   sets: TrainingSet[];
 }): EffortPresetKey {
   if (
+    item.effortMode === "MP" ||
+    /\bMP\b/.test(item.effort) ||
     /\b(movement|mobility|stretch|warm[- ]?up)\b/i.test(item.effort) ||
     item.eTier === 0 ||
     (item.percent === null &&
@@ -1700,21 +1714,31 @@ export function applyEffortPresetToBlockItem(
 
   return updateItemInBlock(block, target, (current) => {
     if (preset === "movement") {
-      const useTime =
-        currentAttrs.includes("time") ||
-        (current.sets.length > 0 && current.sets.every((s) => s.workSeconds > 0));
-      const attributes: ExerciseAttributeKey[] = useTime
-        ? ["time", "interval"]
-        : ["reps", "interval"];
+      const savedExercise = findExerciseInLibrary(library, target.exercise);
+      const needsWeight = exerciseRequiresWeight(
+        { percent: null, sets: [] },
+        savedExercise,
+      );
+      const attributes: ExerciseAttributeKey[] = needsWeight
+        ? ["weight", "time", "interval", "restInterval"]
+        : ["time", "interval", "restInterval"];
       const nextSets: TrainingSet[] = current.sets.map((s) => {
         const { percent: _p, externalUnit: _u, ...rest } = s;
+        const timing = normalizeWorkRestInterval(
+          s.workIntervalSec ?? s.workSeconds ?? DEFAULT_MP_WORK_SECONDS,
+          s.restIntervalSec ??
+            savedExercise?.defaultRestSeconds ??
+            DEFAULT_MP_REST_SECONDS,
+        );
+        const keepManualWeight =
+          needsWeight && s.weight !== null && s.weightSource === "manual";
         return {
           ...rest,
-          weight: null,
-          weightSource: null,
-          reps: useTime ? 1 : Math.max(1, s.workSeconds > 0 ? 10 : s.reps || 10),
-          workSeconds: useTime ? (s.workSeconds > 0 ? s.workSeconds : 20) : 0,
-          interval: s.interval > 0 ? s.interval : 30,
+          weight: keepManualWeight ? s.weight : null,
+          weightSource: keepManualWeight ? "manual" : null,
+          ...(needsWeight ? { externalUnit: s.externalUnit ?? ("lb" as const) } : {}),
+          reps: Math.max(1, s.reps || 1),
+          ...timing,
           rir: 5,
           rirManual: false,
         };
@@ -1722,11 +1746,11 @@ export function applyEffortPresetToBlockItem(
       return {
         ...current,
         percent: null,
-        effort: "Movement",
-        effortMode: "RE",
+        effort: "MP",
+        effortMode: "MP",
         deSubType: undefined,
         eTier: 0,
-        fStruct: 0,
+        fStruct: needsWeight ? Math.max(0.2, Math.min(baseMeta.fStruct || 0.2, 0.5)) : 0,
         mTier: 0.25,
         isUnilateral: current.isUnilateral ?? baseMeta.isUnilateral,
         implementCount: current.implementCount ?? baseMeta.implementCount,
@@ -1962,17 +1986,44 @@ export function toggleExerciseAttributeInBlock(
         }
       } else if (attrKey === "time") {
         if (nextEnabled) {
-          updated.workSeconds = updated.workSeconds > 0 ? updated.workSeconds : 20;
+          const nextWork = updated.workSeconds > 0 ? updated.workSeconds : DEFAULT_MP_WORK_SECONDS;
+          updated.workSeconds = nextWork;
+          updated.workIntervalSec = nextWork;
+          if (updated.restIntervalSec && updated.restIntervalSec > 0) {
+            updated.intervalSec = nextWork + updated.restIntervalSec;
+            updated.interval = updated.intervalSec;
+          }
         } else {
           updated.workSeconds = 0;
+          delete updated.workIntervalSec;
           updated.reps = Math.max(1, updated.reps || 8);
         }
       } else if (attrKey === "interval") {
-        updated.interval = nextEnabled ? (updated.interval > 0 ? updated.interval : 60) : 0;
+        if (nextEnabled) {
+          const nextInt =
+            updated.interval > 0
+              ? updated.interval
+              : updated.workSeconds > 0 && updated.restIntervalSec
+                ? updated.workSeconds + updated.restIntervalSec
+                : 60;
+          updated.interval = nextInt;
+          updated.intervalSec = nextInt;
+        } else {
+          updated.interval = 0;
+          delete updated.intervalSec;
+        }
       } else if (attrKey === "restInterval") {
         if (nextEnabled) {
-          updated.restIntervalSec =
-            updated.restIntervalSec && updated.restIntervalSec > 0 ? updated.restIntervalSec : 30;
+          const nextRest =
+            updated.restIntervalSec && updated.restIntervalSec > 0
+              ? updated.restIntervalSec
+              : DEFAULT_MP_REST_SECONDS;
+          updated.restIntervalSec = nextRest;
+          if (updated.workSeconds > 0) {
+            updated.workIntervalSec = updated.workSeconds;
+            updated.intervalSec = updated.workSeconds + nextRest;
+            updated.interval = updated.intervalSec;
+          }
         } else {
           delete updated.restIntervalSec;
         }

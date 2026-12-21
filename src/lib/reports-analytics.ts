@@ -125,6 +125,7 @@ export interface LoggedSetSummary {
   exercise: string;
   weight: number | null;
   unit: "lb" | "kg";
+  implementCount?: 1 | 2;
   reps: number;
   rir: number | null;
   testMode: SetTestMode;
@@ -620,6 +621,7 @@ export function extractRecentLoggedSets(
   sessions: Scheduled[],
   athlete: Athlete,
   limit = 15,
+  library: Exercise[] = [],
 ): LoggedSetSummary[] {
   const own = sessions
     .filter((s) => s.athleteId === athlete.id)
@@ -639,6 +641,11 @@ export function extractRecentLoggedSets(
     for (const block of blocks) {
       if (isRestBlock(block)) continue;
       for (const item of blockWorkItems(block)) {
+        const saved = findExerciseInLibrary(library, item.exercise);
+        const implementCount: 1 | 2 =
+          item.implementCount ??
+          saved?.implementCount ??
+          inferImplementCountFromName(item.exercise);
         item.sets.forEach((set, idx) => {
           if (!set.done) return;
           const weight =
@@ -661,6 +668,7 @@ export function extractRecentLoggedSets(
             exercise: item.exercise,
             weight: weight !== null ? Number(weight.toFixed(1)) : null,
             unit: athlete.unit,
+            implementCount,
             reps: Math.max(0, Math.round(safeFinite(set.reps))),
             rir,
             testMode: resolveSetTestMode(set),
@@ -792,7 +800,7 @@ export function buildAthleteReport(params: {
     latestPlannedPmc,
     currentMaxes: extractCurrentMaxRows(athlete),
     pendingReviews: athleteReviews,
-    recentSets: extractRecentLoggedSets(own, athlete, 15),
+    recentSets: extractRecentLoggedSets(own, athlete, 15, exercises),
     mechanicalVisibility,
   };
 }

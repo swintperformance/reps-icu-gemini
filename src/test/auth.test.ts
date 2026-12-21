@@ -23,6 +23,8 @@ describe('auth domain rules', () => {
     expect(resolvePostAuthPath('athlete', '//evil.example')).toBe('/athlete');
     expect(resolvePostAuthPath('coach', '/auth')).toBe('/');
     expect(resolvePostAuthPath('athlete', '/reset-password')).toBe('/athlete');
+    expect(resolvePostAuthPath('both', null, { userId: 'ath-1', coachId: 'coach-1' })).toBe('/athlete');
+    expect(resolvePostAuthPath('both', null, { userId: 'coach-1', coachId: 'coach-1' })).toBe('/');
   });
 
   it('validates sign-in, sign-up, and forgot-password forms', () => {

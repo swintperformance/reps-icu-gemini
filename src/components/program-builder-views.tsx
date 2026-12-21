@@ -54,7 +54,10 @@ import {
   createSavedBlockTemplate,
   createStandaloneBlockFromItem,
   exerciseMax,
+  exerciseRequiresWeight,
   extractBlockItem,
+  findExerciseInLibrary,
+  inferImplementCountFromName,
   insertBlockItem,
   instantiateSavedBlock,
   isRestBlock,
@@ -1846,7 +1849,19 @@ export function ProgramBuilderWorkspace({
                         dragPayload.itemIndex === itemIdx
                       );
                     const exDropActive = dropTargetKey === exDropKey;
-                    const activeAttrs = resolveActiveExerciseAttributes(item);
+                    const savedEx = findExerciseInLibrary(effectiveExercises, item.exercise);
+                    const baseActiveAttrs = resolveActiveExerciseAttributes(item);
+                    const needsWeightCol = exerciseRequiresWeight(item, savedEx);
+                    const implCount: 1 | 2 =
+                      item.implementCount ??
+                      savedEx?.implementCount ??
+                      inferImplementCountFromName(item.exercise);
+                    const activeAttrs =
+                      needsWeightCol &&
+                      !baseActiveAttrs.includes("percent") &&
+                      !baseActiveAttrs.includes("weight")
+                        ? (["weight", ...baseActiveAttrs] as typeof baseActiveAttrs)
+                        : baseActiveAttrs;
                     const effortPreset = inferEffortPresetFromItem(item);
                     const exAttrScopeKey = `${ctx.scopePrefix}-ex-attr-${entry.index}-${bIdx}-${itemIdx}`;
                     const attrMenuOpen = openAttrScopeKey === exAttrScopeKey;
@@ -2085,6 +2100,20 @@ export function ProgramBuilderWorkspace({
                                       }
                                     >
                                       Int
+                                    </span>
+                                  );
+                                }
+                                if (attrKey === "weight") {
+                                  return (
+                                    <span
+                                      key={attrKey}
+                                      title={
+                                        implCount === 2
+                                          ? "Per-implement weight (2× implement)"
+                                          : undefined
+                                      }
+                                    >
+                                      {implCount === 2 ? "Weight (ea)" : "Weight"}
                                     </span>
                                   );
                                 }

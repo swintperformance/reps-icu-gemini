@@ -8,6 +8,7 @@ import {
   EXERCISE_CATEGORIES,
   EXERCISE_LOAD_BASIS_OPTIONS,
   EXERCISE_TIER_PRESETS,
+  compactEffortBadge,
   effortLabelToMode,
   inferExerciseDefaultsFromName,
   isSafeMediaUrl,
@@ -21,6 +22,7 @@ import {
 import type { BuilderDeSubType } from "@/lib/training";
 
 export type SourceFilter = "all" | "stock" | "custom";
+export type EffortFilter = "all" | "ME" | "RE" | "DE" | "MP";
 
 export function ExerciseLibraryView({
   exercises,
@@ -45,6 +47,7 @@ export function ExerciseLibraryView({
 }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [effortFilter, setEffortFilter] = useState<EffortFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<ExerciseCategory | "all">("all");
   const [videoModal, setVideoModal] = useState<{ name: string; url: string } | null>(null);
   const [brokenGifs, setBrokenGifs] = useState<Record<string, boolean>>({});
@@ -57,16 +60,20 @@ export function ExerciseLibraryView({
     return exercises.filter((ex) => {
       if (sourceFilter === "stock" && !ex.isStock) return false;
       if (sourceFilter === "custom" && ex.isStock) return false;
+      if (effortFilter !== "all" && effortLabelToMode(ex.defaultEffort).effortMode !== effortFilter) {
+        return false;
+      }
       if (categoryFilter !== "all" && ex.category !== categoryFilter) return false;
       if (!q) return true;
       return (
         ex.name.toLowerCase().includes(q) ||
         ex.category.toLowerCase().includes(q) ||
         ex.defaultEffort.toLowerCase().includes(q) ||
+        compactEffortBadge(ex.defaultEffort).toLowerCase().includes(q) ||
         loadBasisLabel(ex.loadBasis).toLowerCase().includes(q)
       );
     });
-  }, [exercises, searchQuery, sourceFilter, categoryFilter]);
+  }, [exercises, searchQuery, sourceFilter, effortFilter, categoryFilter]);
 
   return (
     <div className="coach-builder-canvas exlib-canvas" data-testid="exercise-library-view">
@@ -121,6 +128,28 @@ export function ExerciseLibraryView({
                 aria-pressed={sourceFilter === tab.id}
                 className={`coach-selector-btn ${sourceFilter === tab.id ? "active" : ""}`}
                 onClick={() => setSourceFilter(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="exlib-filter-row" role="group" aria-label="Exercise effort filter">
+            {(
+              [
+                { id: "all", label: "All efforts" },
+                { id: "ME", label: "ME" },
+                { id: "RE", label: "RE" },
+                { id: "DE", label: "DE" },
+                { id: "MP", label: "MP" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={effortFilter === tab.id}
+                className={`coach-selector-btn ${effortFilter === tab.id ? "active" : ""}`}
+                onClick={() => setEffortFilter(tab.id)}
               >
                 {tab.label}
               </button>
@@ -230,7 +259,22 @@ export function ExerciseLibraryView({
                   </td>
                   <td data-label="Default effort">
                     <div className="exlib-effort-cell">
-                      <span className="font-semibold">{ex.defaultEffort}</span>
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <span
+                          className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide uppercase ${
+                            effortLabelToMode(ex.defaultEffort).effortMode === "MP"
+                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                              : effortLabelToMode(ex.defaultEffort).effortMode === "ME"
+                                ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                                : effortLabelToMode(ex.defaultEffort).effortMode === "DE"
+                                  ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                  : "bg-sky-500/15 text-sky-300 border border-sky-500/30"
+                          }`}
+                        >
+                          {compactEffortBadge(ex.defaultEffort)}
+                        </span>
+                        <span>{ex.defaultEffort}</span>
+                      </span>
                       {ex.deSubType && (
                         <small className="exlib-sub-label">
                           {ex.deSubType.replace("DE_", "DE · ")}
@@ -320,6 +364,7 @@ export function ExerciseLibraryView({
                 category: draft.category,
                 defaultEffort: draft.defaultEffort,
                 loadBasis: draft.loadBasis,
+                requiresWeight: draft.requiresWeight,
                 eTier: draft.eTier,
                 fStruct: draft.fStruct,
                 mTier: draft.mTier,
@@ -364,6 +409,7 @@ type EditorDraft = {
   category: ExerciseCategory;
   defaultEffort: DefaultEffortLabel;
   loadBasis: ExerciseLoadBasis;
+  requiresWeight: boolean;
   eTier: number;
   fStruct: number;
   mTier: number;
@@ -408,6 +454,7 @@ export function ExerciseEditorModal({
         category: "Strength",
         defaultEffort: "Repetition Effort (RE)",
         loadBasis: "external_only",
+        requiresWeight: true,
         eTier: 0.85,
         fStruct: 0.85,
         mTier: 1.0,
@@ -430,6 +477,12 @@ export function ExerciseEditorModal({
       category: value.category,
       defaultEffort: value.defaultEffort,
       loadBasis: value.loadBasis,
+      requiresWeight: Boolean(
+        value.requiresWeight ||
+          (value.defaultLoadType && value.defaultLoadType.trim().toLowerCase() !== "none") ||
+          value.loadBasis === "1rm" ||
+          value.loadBasis === "external_only",
+      ),
       eTier: value.eTier,
       fStruct: value.fStruct ?? value.eTier,
       mTier: value.mTier,
@@ -589,7 +642,9 @@ export function ExerciseEditorModal({
                           (prev.category === "Power/Plyo" ? "DE_plyo" : "DE_loaded"))
                         : null,
                     loadBasis:
-                      nextDefault === "Isometric / Mobility" ? "time_only" : prev.loadBasis,
+                      nextDefault === "Isometric / Mobility" || nextDefault === "Movement Prep (MP)"
+                        ? "time_only"
+                        : prev.loadBasis,
                   }));
                 }}
               >
@@ -606,9 +661,14 @@ export function ExerciseEditorModal({
                 className="input"
                 aria-label="Load basis"
                 value={form.loadBasis}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, loadBasis: e.target.value as ExerciseLoadBasis }))
-                }
+                onChange={(e) => {
+                  const nextBasis = e.target.value as ExerciseLoadBasis;
+                  setForm((prev) => ({
+                    ...prev,
+                    loadBasis: nextBasis,
+                    requiresWeight: nextBasis === "1rm" || nextBasis === "external_only" ? true : prev.requiresWeight,
+                  }));
+                }}
               >
                 {EXERCISE_LOAD_BASIS_OPTIONS.map((basis) => (
                   <option key={basis} value={basis}>
@@ -617,6 +677,18 @@ export function ExerciseEditorModal({
                 ))}
               </select>
             </ModalField>
+
+            <label className="flex items-center gap-2 text-xs font-medium pt-5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.requiresWeight}
+                aria-label="Requires weight column"
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, requiresWeight: e.target.checked }))
+                }
+              />
+              <span>Requires weight input</span>
+            </label>
 
             <ModalField label="Laterality">
               <select

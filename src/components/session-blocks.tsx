@@ -14,6 +14,7 @@ import {
   estimateSession1RMFromRir,
   exerciseInputMode,
   exerciseMaxEntry,
+  exerciseRequiresWeight,
   findExerciseInLibrary,
   inferImplementCountFromName,
   isFinalWorkingSet,
@@ -305,6 +306,9 @@ export function SessionBlocks({
                       ? exerciseMaxEntry(athlete.maxes, item.exercise)
                       : undefined;
                   const savedExercise = findExerciseInLibrary(exercises, item.exercise);
+                  const showWeightColumn =
+                    inputMode === "weight-reps" ||
+                    exerciseRequiresWeight(item, savedExercise);
                   const previewGif = isSafeMediaUrl(savedExercise?.previewGifUrl);
                   const safeVideoUrl = isSafeMediaUrl(savedExercise?.videoUrl);
                   const showGif = Boolean(previewGif && !brokenGifs[previewGif]);
@@ -367,17 +371,21 @@ export function SessionBlocks({
                       </div>
                       <div className="player-sets-col">
                         <div
-                          className={`player-sets-head ${inputMode === "weight-reps" ? "player-sets-head-wr" : "player-sets-head-single"}`}
+                          className={`player-sets-head ${showWeightColumn ? "player-sets-head-wr" : "player-sets-head-single"}`}
                         >
                           <span />
-                          {inputMode === "weight-reps" ? (
-                            <>
-                              <span>Weight</span>
-                              <span>Reps</span>
-                            </>
-                          ) : (
-                            <span>{inputMode === "time" ? "Time" : "Reps"}</span>
+                          {showWeightColumn && (
+                            <span
+                              title={
+                                implCount === 2
+                                  ? "Per-implement weight (2× implement)"
+                                  : undefined
+                              }
+                            >
+                              {implCount === 2 ? "Weight (ea)" : "Weight"}
+                            </span>
                           )}
+                          <span>{inputMode === "time" ? "Time" : "Reps"}</span>
                           <span />
                         </div>
                         {item.sets.map((set, roundIndex) => {
@@ -495,7 +503,7 @@ export function SessionBlocks({
                               <div
                                 data-step-index={step.index}
                                 data-step-state={state}
-                                className={`player-set-row ${inputMode === "weight-reps" ? "player-set-row-wr" : "player-set-row-single"} ${isOverview ? "player-set-row-overview" : isActive || revisit ? "player-set-row-active" : locked ? "player-set-row-locked" : "player-set-row-completed"}`}
+                                className={`player-set-row ${showWeightColumn ? "player-set-row-wr" : "player-set-row-single"} ${isOverview ? "player-set-row-overview" : isActive || revisit ? "player-set-row-active" : locked ? "player-set-row-locked" : "player-set-row-completed"}`}
                               >
                                 <div className="player-set-label-wrap">
                                   {completed ? (
@@ -550,7 +558,7 @@ export function SessionBlocks({
                                     </span>
                                   )}
                                 </div>
-                                {inputMode === "weight-reps" && (
+                                {showWeightColumn && (
                                   <label
                                     className={`set-input-box ${
                                       testMode === "rep_max" ? "player-test-target" : ""

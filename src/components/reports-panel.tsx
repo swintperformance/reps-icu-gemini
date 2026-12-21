@@ -1029,7 +1029,8 @@ export function AthleteReportsView({
                   <th>Date</th>
                   <th>Exercise</th>
                   <th>Workout</th>
-                  <th>Load × Reps</th>
+                  <th>Weight</th>
+                  <th>Reps</th>
                   <th>RIR</th>
                   <th>Test</th>
                   <th>e1RM</th>
@@ -1041,9 +1042,16 @@ export function AthleteReportsView({
                     <td className="text-xs text-muted-foreground">{formatShortDate(row.date)}</td>
                     <td className="font-medium">{row.exercise}</td>
                     <td className="text-xs text-muted-foreground">{row.workoutName}</td>
-                    <td>
-                      {row.weight !== null ? `${row.weight} ${row.unit}` : "—"} × {row.reps}
+                    <td
+                      title={
+                        row.implementCount === 2 ? "Per-implement weight (2× implement)" : undefined
+                      }
+                    >
+                      {row.weight !== null && Number.isFinite(row.weight)
+                        ? `${row.weight} ${row.unit}${row.implementCount === 2 ? " ea" : ""}`
+                        : "—"}
                     </td>
+                    <td>{row.reps}</td>
                     <td>{row.rir !== null ? row.rir : "—"}</td>
                     <td>
                       <span className="text-[11px] font-semibold uppercase">

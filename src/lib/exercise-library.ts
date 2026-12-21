@@ -1,4 +1,4 @@
-type EffortMode = "ME" | "RE" | "DE";
+type EffortMode = "ME" | "RE" | "DE" | "MP";
 type DeSubType = "DE_loaded" | "DE_plyo" | "DE_ballistic";
 
 export const EXERCISE_CATEGORIES = [
@@ -14,6 +14,7 @@ export const DEFAULT_EFFORT_OPTIONS = [
   "Max Effort (ME)",
   "Repetition Effort (RE)",
   "Dynamic Effort (DE)",
+  "Movement Prep (MP)",
   "Isometric / Mobility",
 ] as const;
 
@@ -34,6 +35,7 @@ export type Exercise = {
   description?: string;
   defaultEffort: DefaultEffortLabel;
   loadBasis: ExerciseLoadBasis;
+  requiresWeight?: boolean;
   defaultLoadType?: string | null;
   defaultReps?: string | null;
   defaultRestSeconds?: number | null;
@@ -203,11 +205,20 @@ export function effortLabelToMode(defaultEffort: DefaultEffortLabel | string): {
   effortMode: EffortMode;
   isPrep: boolean;
 } {
-  if (defaultEffort === "Max Effort (ME)" || defaultEffort.toUpperCase() === "ME") {
+  const upper = defaultEffort.trim().toUpperCase();
+  if (defaultEffort === "Max Effort (ME)" || upper === "ME") {
     return { effortMode: "ME", isPrep: false };
   }
-  if (defaultEffort === "Dynamic Effort (DE)" || defaultEffort.toUpperCase() === "DE") {
+  if (defaultEffort === "Dynamic Effort (DE)" || upper === "DE") {
     return { effortMode: "DE", isPrep: false };
+  }
+  if (
+    defaultEffort === "Movement Prep (MP)" ||
+    upper === "MP" ||
+    /\bmovement\s*prep\b/i.test(defaultEffort) ||
+    /\bMP\b/.test(defaultEffort)
+  ) {
+    return { effortMode: "MP", isPrep: true };
   }
   if (
     defaultEffort === "Isometric / Mobility" ||
@@ -219,23 +230,58 @@ export function effortLabelToMode(defaultEffort: DefaultEffortLabel | string): {
 }
 
 export function modeToDefaultEffort(mode: EffortMode, isPrep = false): DefaultEffortLabel {
+  if (mode === "MP") return "Movement Prep (MP)";
   if (isPrep) return "Isometric / Mobility";
   if (mode === "ME") return "Max Effort (ME)";
   if (mode === "DE") return "Dynamic Effort (DE)";
   return "Repetition Effort (RE)";
 }
 
-export function compactEffortBadge(defaultEffort: DefaultEffortLabel): string {
+export function compactEffortBadge(defaultEffort: DefaultEffortLabel | string): string {
   switch (defaultEffort) {
     case "Max Effort (ME)":
+    case "ME":
       return "ME";
     case "Repetition Effort (RE)":
+    case "RE":
       return "RE";
     case "Dynamic Effort (DE)":
+    case "DE":
       return "DE";
+    case "Movement Prep (MP)":
+    case "MP":
+      return "MP";
     case "Isometric / Mobility":
       return "Iso / Mob";
+    default:
+      return defaultEffort;
   }
+}
+
+/**
+ * Returns true when an exercise must render a Weight column in builder, logger, and review tables:
+ * requires_weight === true, OR default_load_type is present and not "none", OR explicit 1RM/weight exists.
+ */
+export function exerciseRequiresWeight(
+  item?: {
+    percent?: number | null;
+    sets?: { weight?: number | null; externalUnit?: string | undefined }[];
+  } | null,
+  saved?: Pick<Exercise, "requiresWeight" | "defaultLoadType" | "loadBasis"> | null,
+): boolean {
+  if (saved?.requiresWeight === true) return true;
+  const rawLoadType = saved?.defaultLoadType?.trim().toLowerCase();
+  if (rawLoadType && rawLoadType !== "none") return true;
+  if (saved?.loadBasis === "1rm" || saved?.loadBasis === "external_only") return true;
+  if (item?.percent !== null && item?.percent !== undefined) return true;
+  if (
+    item?.sets?.some(
+      (s) => (s.weight !== null && s.weight !== undefined) || s.externalUnit !== undefined,
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function loadBasisLabel(loadBasis: ExerciseLoadBasis): string {
@@ -854,6 +900,7 @@ export type CreateCustomExerciseInput = {
   category?: ExerciseCategory;
   defaultEffort?: DefaultEffortLabel;
   loadBasis?: ExerciseLoadBasis;
+  requiresWeight?: boolean;
   defaultLoadType?: string | null;
   defaultReps?: string | null;
   defaultRestSeconds?: number | null;
@@ -924,6 +971,7 @@ export function createCustomExerciseRecord(
     ...(cleanDescription ? { description: cleanDescription } : {}),
     defaultEffort,
     loadBasis: patch.loadBasis ?? inferred.loadBasis,
+    ...(patch.requiresWeight !== undefined ? { requiresWeight: Boolean(patch.requiresWeight) } : {}),
     ...(patch.defaultLoadType !== undefined ? { defaultLoadType: patch.defaultLoadType } : {}),
     ...(patch.defaultReps !== undefined ? { defaultReps: patch.defaultReps } : {}),
     ...(patch.defaultRestSeconds !== undefined

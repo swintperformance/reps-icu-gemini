@@ -20,6 +20,8 @@ export interface UserProfile {
   fullName: string;
   role: AppRole;
   coachId: string | null;
+  inviteCode?: string | null;
+  coachInviteCode?: string | null;
   dateOfBirth: string | null;
   bodyweight: number | null;
   weightUnit: 'lb' | 'kg';
@@ -46,6 +48,11 @@ export function normalizeWeightUnit(value: string | null | undefined): 'lb' | 'k
   return value === 'kg' ? 'kg' : 'lb';
 }
 
+export function hasExternalCoach(profile: { id: string; coachId: string | null } | null | undefined): boolean {
+  if (!profile?.coachId) return false;
+  return profile.coachId !== profile.id;
+}
+
 export function resolveEffectiveRole(
   roles: readonly string[],
   fallbackProfileRole?: string | null,
@@ -66,8 +73,18 @@ export function canSwitchRoleFor(role: AppRole | null | undefined): boolean {
   return role === 'both';
 }
 
-export function defaultViewRoleFor(role: AppRole | null | undefined): ViewRole {
-  return role === 'coach' || role === 'both' ? 'coach' : 'athlete';
+export function defaultViewRoleFor(
+  role: AppRole | null | undefined,
+  options?: { userId?: string | null; coachId?: string | null },
+): ViewRole {
+  if (role === 'coach') return 'coach';
+  if (role === 'both') {
+    if (options?.coachId && options?.userId && options.coachId !== options.userId) {
+      return 'athlete';
+    }
+    return 'coach';
+  }
+  return 'athlete';
 }
 
 export function roleDisplayLabel(role: AppRole): string {
@@ -76,8 +93,16 @@ export function roleDisplayLabel(role: AppRole): string {
   return 'Athlete';
 }
 
-export function resolvePostAuthPath(role: AppRole, requestedRedirect?: string | null): AppPath {
-  const fallback: AppPath = role === 'athlete' ? '/athlete' : '/';
+export function resolvePostAuthPath(
+  role: AppRole,
+  requestedRedirect?: string | null,
+  options?: { userId?: string | null; coachId?: string | null },
+): AppPath {
+  const hasCoachLink = Boolean(
+    options?.coachId && (!options?.userId || options.coachId !== options.userId),
+  );
+  const fallback: AppPath =
+    role === 'athlete' ? '/athlete' : role === 'both' && hasCoachLink ? '/athlete' : '/';
   if (!requestedRedirect) return fallback;
   const trimmed = requestedRedirect.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return fallback;

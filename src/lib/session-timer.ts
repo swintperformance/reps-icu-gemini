@@ -30,6 +30,36 @@ export type StepRestRecord = {
   actualRestSeconds: number;
 };
 const DEFAULT_UNTIMED_SET_SECONDS = 90;
+export const DEFAULT_MP_WORK_SECONDS = 30;
+export const DEFAULT_MP_REST_SECONDS = 15;
+
+export function normalizeWorkRestInterval(
+  workSeconds: number,
+  restSeconds: number,
+): {
+  workSeconds: number;
+  workIntervalSec: number;
+  restIntervalSec: number;
+  intervalSec: number;
+  interval: number;
+} {
+  const safeWork =
+    Number.isFinite(workSeconds) && workSeconds > 0
+      ? Math.round(workSeconds)
+      : DEFAULT_MP_WORK_SECONDS;
+  const safeRest =
+    Number.isFinite(restSeconds) && restSeconds > 0
+      ? Math.round(restSeconds)
+      : DEFAULT_MP_REST_SECONDS;
+  const intervalSec = safeWork + safeRest;
+  return {
+    workSeconds: safeWork,
+    workIntervalSec: safeWork,
+    restIntervalSec: safeRest,
+    intervalSec,
+    interval: intervalSec,
+  };
+}
 
 export function resolveBlockTimer(block: Block): ResolvedBlockTimer {
   if (block.timerEnabled === false) {

@@ -28,6 +28,7 @@ import {
   LogOut,
   LogIn,
   Plus,
+  QrCode,
   Search,
   Settings2,
   ShieldCheck,
@@ -51,7 +52,19 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useAuth } from "@/components/auth-context";
-import { roleDisplayLabel } from "@/lib/auth";
+import { AuthPortal } from "@/components/auth-portal";
+import { CoachInviteQrModal } from "@/components/coach-invite-qr-modal";
+import { hasExternalCoach, roleDisplayLabel } from "@/lib/auth";
+import {
+  buildCoachInviteUrl,
+  classifyScheduledSession,
+  filterSessionsBySource,
+  resolvePermanentInviteCode,
+  sessionSourceLabel,
+  validateAddAthleteInput,
+  type SessionSourceFilter,
+} from "@/lib/onboarding";
+import { addOrInviteAthleteInSupabase } from "@/lib/supabase-data";
 import { AccountSettings } from "@/components/account-settings";
 import { useTraining } from "@/components/training-context";
 import { CalendarMesocycleZoom } from "@/components/mesocycle-zoom";
@@ -152,6 +165,10 @@ export function TrainingApp({ page }: { page: Page }) {
   const [calendarView, setCalendarView] = useState<"month" | "mesocycle">("month");
   const [selectedAthlete, setSelectedAthlete] = useState("1");
   const [athleteFilter, setAthleteFilter] = useState("all");
+  const [sessionSourceFilter, setSessionSourceFilter] = useState<SessionSourceFilter>("all");
+  const [landingAuthMode, setLandingAuthMode] = useState<"signin" | "signup">("signin");
+  const [inviteQrOpen, setInviteQrOpen] = useState(false);
+  const [enablingCoachFromProfile, setEnablingCoachFromProfile] = useState(false);
   const [dashboardRosterFilter, setDashboardRosterFilter] = useState<
     "all" | AthleteProgrammingStatusKind
   >("all");
@@ -160,6 +177,11 @@ export function TrainingApp({ page }: { page: Page }) {
   const navigate = useNavigate();
   const athleteView = page === "Athlete companion";
   const athlete = t.athletes.find((a) => a.id === selectedAthlete) ?? t.athletes[0];
+  const viewerMeta = {
+    id: auth.profile?.id ?? athlete?.id ?? "",
+    role: auth.profile?.role ?? "athlete",
+    coachId: auth.profile?.coachId ?? null,
+  } as const;
   const todayReference = clientToday ? parseISO(clientToday) : parseISO("2026-11-25");
   const todayIso = format(todayReference, "yyyy-MM-dd");
   const showNotice = (text: string) => {
@@ -180,6 +202,12 @@ export function TrainingApp({ page }: { page: Page }) {
       setSelectedAthlete(auth.profile.id);
     }
   }, [auth.isAuthenticated, auth.profile]);
+  useEffect(() => {
+    if (!auth.isAuthenticated || !auth.profile) return;
+    if ((auth.profile.role === "coach" || auth.profile.role === "both") && !auth.profile.inviteCode) {
+      void auth.ensureCoachInviteCode();
+    }
+  }, [auth, auth.isAuthenticated, auth.profile]);
   useEffect(() => {
     if (!auth.loading && auth.isAuthenticated && auth.role === "athlete") {
       if (page !== "Athlete companion" && page !== "Settings") {
@@ -260,31 +288,153 @@ export function TrainingApp({ page }: { page: Page }) {
   };
   const heading = pageTitles[page];
 
+  const copyCoachInviteLink = async () => {
+    const code = resolvePermanentInviteCode(auth.profile);
+    if (!code || typeof window === "undefined") {
+      showNotice("Could not resolve your permanent invite code yet.");
+      return;
+    }
+    const url = buildCoachInviteUrl(window.location.origin, code);
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      showNotice("Permanent coach invite link copied.");
+    } catch {
+      showNotice(`Share invite link: ${url}`);
+    }
+  };
+
   if (!auth.loading && !auth.isAuthenticated) {
+    const scrollToAuth = (nextMode: "signin" | "signup") => {
+      setLandingAuthMode(nextMode);
+      document
+        .getElementById("landing-auth-card")
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+
     return (
-      <main className="min-h-dvh px-6 py-16 bg-background grid place-items-center">
-        <div className="max-w-md w-full rounded-xl border border-border bg-card p-8 text-center shadow-sm">
-          <div className="brand justify-center mb-6">
-            <span className="brand-mark">
-              <i />
-              <i />
-              <i />
-              <i />
-            </span>
-            reps<span className="text-muted-foreground">.icu</span>
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight">Sign in to continue</h1>
-          <p className="text-sm text-muted-foreground mt-2 leading-6">
-            Connect to your live coach or athlete workspace to view programs, log workouts, and
-            sync 1RM reviews.
-          </p>
-          <Button className="w-full mt-6" asChild>
-            <Link to="/auth">
-              <LogIn size={15} />
-              Sign In / Sign Up
-              <ArrowRight size={15} />
+      <main className="landing-shell">
+        <div className="landing-inner">
+          <header className="landing-nav">
+            <Link to="/" className="brand" aria-label="reps.icu home">
+              <span className="brand-mark">
+                <i />
+                <i />
+                <i />
+                <i />
+              </span>
+              reps<span className="text-muted-foreground">.icu</span>
             </Link>
-          </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="sm" asChild>
+                <Link to="/join">Have a coach invite?</Link>
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => scrollToAuth("signin")}>
+                <LogIn size={14} />
+                Sign In
+              </Button>
+            </div>
+          </header>
+
+          <section className="landing-hero">
+            <div className="landing-pitch">
+              <div className="hero-eyebrow">
+                <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                STRENGTH TRAINING &amp; COACHING PLATFORM
+              </div>
+              <h1 className="landing-headline">
+                Structured programming.
+                <br />
+                Calm, honest tracking.
+              </h1>
+              <p className="landing-copy">
+                reps.icu brings training calendars, calibrated three-pillar stress graphs, and
+                repeatable coaching tools into one quiet, high-clarity workspace.
+              </p>
+
+              <div className="flex items-center gap-3 mt-6 flex-wrap">
+                <Button size="lg" onClick={() => scrollToAuth("signup")}>
+                  Sign Up
+                  <ArrowRight size={16} />
+                </Button>
+                <Button variant="outline" size="lg" onClick={() => scrollToAuth("signin")}>
+                  <LogIn size={15} />
+                  Sign In
+                </Button>
+              </div>
+            </div>
+
+            <div className="landing-photo-frame">
+              <img
+                src={trainingPhotoUrl}
+                alt="Athlete lifting in a strength training gym"
+              />
+            </div>
+          </section>
+
+          <section
+            className="landing-features"
+            aria-label="Platform highlights"
+            data-testid="landing-feature-sections"
+          >
+            <article className="landing-feature-card">
+              <div className="landing-feature-head">
+                <span className="landing-feature-index">01</span>
+                <CalendarDays size={18} className="text-primary" />
+              </div>
+              <h2>Athlete Platform</h2>
+              <p>
+                Follow your calendar with quick set check-offs, live weight adjustments, bodyweight
+                logging, rest timers, and micro/mesocycle zoom built for phone and desktop.
+              </p>
+            </article>
+
+            <article className="landing-feature-card">
+              <div className="landing-feature-head">
+                <span className="landing-feature-index">02</span>
+                <TrendingUp size={18} className="text-primary" />
+              </div>
+              <h2>Stress Metrics</h2>
+              <p>
+                Track mechanical, neuromuscular, and metabolic stress graphs comparing planned vs.
+                completed workload alongside projected fatigue and fitness progression.
+              </p>
+            </article>
+
+            <article className="landing-feature-card">
+              <div className="landing-feature-head">
+                <span className="landing-feature-index">03</span>
+                <ClipboardList size={18} className="text-primary" />
+              </div>
+              <h2>Coaching Program Builder</h2>
+              <p>
+                Build unlimited-week mesocycle blocks, manage reusable exercise and block libraries,
+                assign directly to calendars, and review athlete 1RM test submissions.
+              </p>
+            </article>
+          </section>
+
+          <section
+            id="landing-auth-card"
+            className="landing-auth-section"
+            aria-label="Sign in or create account"
+          >
+            <div className="landing-auth-col">
+              <AuthPortal
+                key={landingAuthMode}
+                initialMode={landingAuthMode}
+                initialPath="athlete"
+                compact
+              />
+              <p className="text-[11px] text-muted-foreground text-center mt-4">
+                Scanning a coach QR code? Open your{" "}
+                <Link to="/join" className="underline hover:text-foreground">
+                  /join
+                </Link>{" "}
+                link to connect directly.
+              </p>
+            </div>
+          </section>
         </div>
       </main>
     );
@@ -590,6 +740,26 @@ export function TrainingApp({ page }: { page: Page }) {
               <div className="heading-actions">
                 {page === "Dashboard" && (
                   <>
+                    {(auth.role === "coach" || auth.role === "both") && auth.profile && (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void copyCoachInviteLink()}
+                        >
+                          <ExternalLink size={14} />
+                          Copy Invite Link
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setInviteQrOpen(true)}
+                        >
+                          <QrCode size={14} />
+                          QR Code
+                        </Button>
+                      </>
+                    )}
                     <Button variant="outline" size="sm" className="date-button" asChild>
                       <Link to="/calendar">
                         <CalendarDays />
@@ -598,15 +768,37 @@ export function TrainingApp({ page }: { page: Page }) {
                     </Button>
                     <Button size="sm" onClick={() => setAthleteEditor("new")}>
                       <Plus />
-                      Add athlete
+                      Add Athlete
                     </Button>
                   </>
                 )}
                 {page === "Athletes" && (
-                  <Button onClick={() => setAthleteEditor("new")}>
-                    <Plus />
-                    Add athlete
-                  </Button>
+                  <>
+                    {(auth.role === "coach" || auth.role === "both") && auth.profile && (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void copyCoachInviteLink()}
+                        >
+                          <ExternalLink size={14} />
+                          Copy Invite Link
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setInviteQrOpen(true)}
+                        >
+                          <QrCode size={14} />
+                          QR Code
+                        </Button>
+                      </>
+                    )}
+                    <Button onClick={() => setAthleteEditor("new")}>
+                      <Plus />
+                      Add Athlete
+                    </Button>
+                  </>
                 )}
                 {page === "Programs" && (
                   <Button
@@ -1144,7 +1336,14 @@ export function TrainingApp({ page }: { page: Page }) {
                       <Avatar athlete={athlete} />
                       <div className="flex-1">
                         <h2 className="font-bold text-lg">{athlete.name}</h2>
-                        <p className="text-xs text-muted-foreground mt-1">{athlete.program}</p>
+                        <p className="text-xs text-muted-foreground mt-1">
+                          {athlete.program}
+                          {auth.profile && hasExternalCoach(auth.profile)
+                            ? " · Coached athlete"
+                            : auth.role === "both"
+                              ? " · Coach & Athlete"
+                              : " · Independent"}
+                        </p>
                         <p className="text-xs text-muted-foreground mt-2">
                           {age(athlete.dob, todayReference)} years · Birthday{" "}
                           {format(parseISO(athlete.dob), "MMM d, yyyy")}
@@ -1194,6 +1393,38 @@ export function TrainingApp({ page }: { page: Page }) {
                         </Button>
                       </form>
                     </div>
+                    {auth.role === "athlete" && (
+                      <div
+                        className="mb-4 flex items-center justify-between gap-3 flex-wrap rounded-lg border border-border bg-card px-4 py-3"
+                        data-testid="athlete-enable-coach-banner"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold">Want to build your own workouts or coach others?</p>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Enable the Coach Dashboard to upgrade your profile to Coach &amp; Athlete. Coach-assigned sessions stay separate from personal drafts.
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={enablingCoachFromProfile}
+                          onClick={() => {
+                            setEnablingCoachFromProfile(true);
+                            void auth
+                              .enableCoachDashboard()
+                              .then(({ error: upgradeErr }) => {
+                                if (upgradeErr) showNotice(upgradeErr);
+                                else showNotice("Coach Dashboard enabled! Use the sidebar switcher anytime.");
+                              })
+                              .finally(() => setEnablingCoachFromProfile(false));
+                          }}
+                        >
+                          <Dumbbell size={13} />
+                          {enablingCoachFromProfile ? "Enabling…" : "Enable Coach Dashboard"}
+                        </Button>
+                      </div>
+                    )}
                     {t.bodyweights
                       .filter((l) => l.athleteId === athlete.id)
                       .map((l, i) => (
@@ -1251,32 +1482,57 @@ export function TrainingApp({ page }: { page: Page }) {
                     </div>
                   </div>
                   <div className="flex items-center gap-3 flex-wrap">
-                    <select
-                      className="input w-auto max-w-48"
-                      value={
-                        athleteView
-                          ? selectedAthlete
-                          : calendarView === "mesocycle" && athleteFilter === "all"
-                            ? (t.athletes[0]?.id ?? "")
-                            : athleteFilter
-                      }
-                      aria-label={athleteView ? "Preview athlete" : "Filter athlete"}
-                      onChange={(e) =>
-                        athleteView
-                          ? setSelectedAthlete(e.target.value)
-                          : setAthleteFilter(e.target.value)
-                      }
+                    <div
+                      className="session-source-filter"
+                      role="group"
+                      aria-label="Filter session source"
+                      data-testid="session-source-filter"
                     >
-                      {!athleteView && calendarView === "month" && (
-                        <option value="all">All athletes</option>
-                      )}
-                      {t.athletes.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                          {a.sport === "Self-coached" ? " (me)" : ""}
-                        </option>
+                      {(
+                        [
+                          { id: "all", label: "All sessions" },
+                          { id: "coach_assigned", label: "Coach assigned" },
+                          { id: "personal_draft", label: "Personal drafts" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`roster-filter-btn ${sessionSourceFilter === opt.id ? "active" : ""}`}
+                          onClick={() => setSessionSourceFilter(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
                       ))}
-                    </select>
+                    </div>
+                    {(!athleteView || t.athletes.length > 1) && (
+                      <select
+                        className="input w-auto max-w-48"
+                        value={
+                          athleteView
+                            ? selectedAthlete
+                            : calendarView === "mesocycle" && athleteFilter === "all"
+                              ? (t.athletes[0]?.id ?? "")
+                              : athleteFilter
+                        }
+                        aria-label={athleteView ? "Preview athlete" : "Filter athlete"}
+                        onChange={(e) =>
+                          athleteView
+                            ? setSelectedAthlete(e.target.value)
+                            : setAthleteFilter(e.target.value)
+                        }
+                      >
+                        {!athleteView && calendarView === "month" && (
+                          <option value="all">All athletes</option>
+                        )}
+                        {t.athletes.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                            {a.sport === "Self-coached" ? " (me)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     {!athleteView && (
                       <Button
                         size="sm"
@@ -1334,12 +1590,16 @@ export function TrainingApp({ page }: { page: Page }) {
                     <div className="calendar-grid">
                       {calendarDates(month).map((date) => {
                         const dateString = format(date, "yyyy-MM-dd");
-                        const events = t.scheduled.filter(
-                          (w) =>
-                            w.date === dateString &&
-                            (athleteView
-                              ? w.athleteId === selectedAthlete
-                              : athleteFilter === "all" || w.athleteId === athleteFilter),
+                        const events = filterSessionsBySource(
+                          t.scheduled.filter(
+                            (w) =>
+                              w.date === dateString &&
+                              (athleteView
+                                ? w.athleteId === selectedAthlete
+                                : athleteFilter === "all" || w.athleteId === athleteFilter),
+                          ),
+                          sessionSourceFilter,
+                          viewerMeta,
                         );
                         return (
                           <div
@@ -1349,26 +1609,31 @@ export function TrainingApp({ page }: { page: Page }) {
                             <span className={clientToday === dateString ? "today" : ""}>
                               {format(date, "d")}
                             </span>
-                            {events.map((w) => (
-                              <Button
-                                key={w.id}
-                                variant="ghost"
-                                className={`calendar-workout ${w.completed ? "workout-completed" : w.status === "in_progress" ? "workout-in-progress" : ""}`}
-                                onClick={() => setSession(structuredClone(w))}
-                              >
-                                {w.completed && <Check size={10} className="inline mr-1" />}
-                                {!w.completed && w.status === "in_progress" && (
-                                  <Clock3 size={10} className="inline mr-1" />
-                                )}
-                                {w.name}
-                                <small>
-                                  {t.athletes.find((a) => a.id === w.athleteId)?.name}
-                                  {!w.completed && w.status === "in_progress"
-                                    ? " · In progress"
-                                    : ""}
-                                </small>
-                              </Button>
-                            ))}
+                            {events.map((w) => {
+                              const sourceKind = classifyScheduledSession(w, viewerMeta);
+                              return (
+                                <Button
+                                  key={w.id}
+                                  variant="ghost"
+                                  data-session-source={sourceKind}
+                                  className={`calendar-workout session-src-${sourceKind} ${w.completed ? "workout-completed" : w.status === "in_progress" ? "workout-in-progress" : ""}`}
+                                  onClick={() => setSession(structuredClone(w))}
+                                >
+                                  {w.completed && <Check size={10} className="inline mr-1" />}
+                                  {!w.completed && w.status === "in_progress" && (
+                                    <Clock3 size={10} className="inline mr-1" />
+                                  )}
+                                  {w.name}
+                                  <small>
+                                    {sessionSourceLabel(sourceKind)} ·{" "}
+                                    {t.athletes.find((a) => a.id === w.athleteId)?.name}
+                                    {!w.completed && w.status === "in_progress"
+                                      ? " · In progress"
+                                      : ""}
+                                  </small>
+                                </Button>
+                              );
+                            })}
                           </div>
                         );
                       })}
@@ -1452,11 +1717,26 @@ export function TrainingApp({ page }: { page: Page }) {
         <AthleteEditor
           value={athleteEditor}
           onClose={() => setAthleteEditor(null)}
+          onInvited={(message) => {
+            setAthleteEditor(null);
+            void t.refreshWorkspace();
+            showNotice(message);
+          }}
           onSave={(a) => {
             t.saveAthlete(a);
             setAthleteEditor(null);
             showNotice("Athlete saved.");
           }}
+        />
+      )}
+      {(auth.role === "coach" || auth.role === "both") && auth.profile && (
+        <CoachInviteQrModal
+          open={inviteQrOpen}
+          coachName={auth.profile.fullName}
+          inviteCode={resolvePermanentInviteCode(auth.profile)}
+          onOpenChange={setInviteQrOpen}
+          onEnsureCode={auth.ensureCoachInviteCode}
+          onNotice={showNotice}
         />
       )}
       {builder && (
@@ -1793,14 +2073,20 @@ function AthleteEditor({
   value,
   onClose,
   onSave,
+  onInvited,
 }: {
   value: Athlete | "new";
   onClose: () => void;
   onSave: (a: Athlete) => void;
+  onInvited?: (message: string) => void;
 }) {
   const t = useTraining();
+  const isNew = value === "new";
+  const [email, setEmail] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
   const [form, setForm] = useState<Athlete>(() =>
-    value === "new"
+    isNew
       ? {
           id: crypto.randomUUID(),
           name: "",
@@ -1821,18 +2107,54 @@ function AthleteEditor({
   );
   return (
     <Modal
-      title={value === "new" ? "Add an athlete" : "Edit athlete"}
-      description="Profile, bodyweight, and personal strength records."
+      title={isNew ? "Add an athlete" : "Edit athlete"}
+      description={
+        isNew
+          ? "Attach an existing reps.icu athlete by email or save a pending invite linked to your roster."
+          : "Profile, bodyweight, and personal strength records."
+      }
       onClose={onClose}
     >
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          setError("");
+          const trimmedName = form.name.trim();
+          if (isNew) {
+            const validationErr = validateAddAthleteInput({
+              name: trimmedName,
+              email,
+              bodyweight: form.bodyweight > 0 ? form.bodyweight : "",
+            });
+            if (validationErr) {
+              setError(validationErr);
+              return;
+            }
+            setSubmitting(true);
+            void addOrInviteAthleteInSupabase({
+              fullName: trimmedName,
+              email,
+              dob: form.dob || null,
+              sport: form.sport || null,
+              bodyweight: form.bodyweight > 0 ? form.bodyweight : null,
+              unit: form.unit,
+              roundingIncrement: form.roundingIncrement,
+              maxes: form.maxes,
+            })
+              .then((res) => {
+                if (res.error) {
+                  setError(res.error);
+                  return;
+                }
+                onInvited?.(res.message ?? `${trimmedName} added to your coaching roster.`);
+              })
+              .finally(() => setSubmitting(false));
+            return;
+          }
           onSave({
             ...form,
-            name: form.name.trim(),
-            initials: form.name
-              .trim()
+            name: trimmedName,
+            initials: trimmedName
               .split(/\s+/)
               .map((w) => w[0])
               .join("")
@@ -1840,21 +2162,44 @@ function AthleteEditor({
               .toUpperCase(),
           });
         }}
+        noValidate
       >
+        {error && (
+          <div
+            role="alert"
+            className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+          >
+            {error}
+          </div>
+        )}
         <Field label="Full name">
           <input
             className="input"
             required
+            placeholder="Jordan Taylor"
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </Field>
+        {isNew && (
+          <Field label="Email">
+            <input
+              className="input"
+              type="email"
+              required
+              autoComplete="email"
+              placeholder="athlete@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </Field>
+        )}
         <div className="form-grid">
-          <Field label="Birthday">
+          <Field label={isNew ? "Birthday (optional)" : "Birthday"}>
             <input
               className="input"
               type="date"
-              required
+              required={!isNew}
               max={format(new Date(), "yyyy-MM-dd")}
               value={form.dob}
               onChange={(e) => setForm({ ...form, dob: e.target.value })}
@@ -1872,7 +2217,7 @@ function AthleteEditor({
           />
         </Field>
         <div className="form-grid">
-          <Field label="Bodyweight">
+          <Field label={isNew ? "Starting bodyweight (optional)" : "Bodyweight"}>
             <input
               className="input"
               type="number"
@@ -1881,7 +2226,8 @@ function AthleteEditor({
               autoComplete="off"
               min="1"
               step="0.1"
-              required
+              required={!isNew}
+              placeholder={form.unit}
               value={form.bodyweight || ""}
               onChange={(e) => setForm({ ...form, bodyweight: Number(e.target.value) })}
             />
@@ -1910,8 +2256,8 @@ function AthleteEditor({
           </select>
         </Field>
         <h3 className="font-bold text-sm mt-6">
-          Exercise 1RMs{" "}
-          <span className="font-normal text-muted-foreground text-xs">({form.unit})</span>
+          Starting 1RMs{" "}
+          <span className="font-normal text-muted-foreground text-xs">({form.unit} · optional)</span>
         </h3>
         <div className="form-grid">
           {movements.map((name) => (
@@ -1944,9 +2290,16 @@ function AthleteEditor({
           <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" disabled={!form.name.trim()}>
+          <Button
+            type="submit"
+            disabled={submitting || !form.name.trim() || (isNew && !email.trim())}
+          >
             <Check />
-            Save athlete
+            {submitting
+              ? "Saving…"
+              : isNew
+                ? "Add / Invite Athlete"
+                : "Save Athlete"}
           </Button>
         </div>
       </form>
@@ -2584,6 +2937,16 @@ function SessionDialog({
                     {athlete?.name ?? ""}
                     {athlete ? " · " : ""}
                     {format(parseISO(form.date), "EEE, MMM d")}
+                    {" · "}
+                    <span className="session-origin-inline">
+                      {sessionSourceLabel(
+                        classifyScheduledSession(form, {
+                          id: form.athleteId,
+                          role: "athlete",
+                          coachId: form.programId ? "external" : null,
+                        }),
+                      )}
+                    </span>
                   </DialogDescription>
                 </div>
                 <Button

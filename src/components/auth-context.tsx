@@ -16,6 +16,11 @@ import {
   type ViewRole,
 } from '@/lib/auth';
 import { friendlySupabaseError, isSessionMissingError } from '@/lib/supabase-errors';
+import {
+  attachAthleteToCoachInSupabase,
+  enableCoachDashboardInSupabase,
+  ensureCoachInviteCodeInSupabase,
+} from '@/lib/supabase-data';
 
 interface AuthContextValue {
   loading: boolean;
@@ -32,6 +37,9 @@ interface AuthContextValue {
   isAthlete: boolean;
   refreshProfile: () => Promise<UserProfile | null>;
   updateProfile: (input: ProfileUpdateInput) => Promise<{ error: string | null }>;
+  attachToCoach: (code: string) => Promise<{ coachName: string | null; error: string | null }>;
+  enableCoachDashboard: () => Promise<{ error: string | null }>;
+  ensureCoachInviteCode: () => Promise<{ inviteCode: string | null; error: string | null }>;
   signOut: () => Promise<void>;
 }
 
@@ -64,6 +72,17 @@ async function fetchUserProfile(
       fullName: profileRow?.full_name || fallbackName,
       role: effectiveRole,
       coachId: profileRow?.coach_id ?? null,
+      inviteCode: (() => {
+        const record = profileRow as unknown as Record<string, unknown> | null;
+        const primary = record?.['invite_code'];
+        if (typeof primary === 'string' && primary.trim()) return primary.trim();
+        const legacy = record?.['coach_invite_code'];
+        return typeof legacy === 'string' && legacy.trim() ? legacy.trim() : null;
+      })(),
+      coachInviteCode: (() => {
+        const raw = (profileRow as unknown as Record<string, unknown> | null)?.['coach_invite_code'];
+        return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+      })(),
       dateOfBirth: profileRow?.date_of_birth ?? null,
       bodyweight: profileRow?.bodyweight != null ? Number(profileRow.bodyweight) : null,
       weightUnit: normalizeWeightUnit(profileRow?.weight_unit),
@@ -107,7 +126,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(data.user);
       setProfile(loaded);
       if (!preserveViewRole || loaded.role !== 'both') {
-        setActiveViewRoleState(defaultViewRoleFor(loaded.role));
+        setActiveViewRoleState(
+          defaultViewRoleFor(loaded.role, { userId: loaded.id, coachId: loaded.coachId }),
+        );
       }
       return loaded;
     } catch (err) {
@@ -214,7 +235,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [navigate, queryClient]);
 
-  const effectiveViewRole: ViewRole = role === 'both' ? activeViewRole : defaultViewRoleFor(role);
+  const attachToCoach = useCallback(
+    async (code: string): Promise<{ coachName: string | null; error: string | null }> => {
+      if (!user) return { coachName: null, error: 'Sign in to connect to a coach.' };
+      const res = await attachAthleteToCoachInSupabase(code);
+      if (res.error) {
+        setAuthError(res.error);
+        return { coachName: null, error: res.error };
+      }
+      setAuthError(null);
+      await syncAuthUser(false);
+      return { coachName: res.coachName, error: null };
+    },
+    [syncAuthUser, user],
+  );
+
+  const enableCoachDashboard = useCallback(async (): Promise<{ error: string | null }> => {
+    if (!user) return { error: 'Sign in to enable the Coach Dashboard.' };
+    const res = await enableCoachDashboardInSupabase();
+    if (res.error) {
+      setAuthError(res.error);
+      return { error: res.error };
+    }
+    setAuthError(null);
+    await syncAuthUser(false);
+    setActiveViewRoleState('coach');
+    return { error: null };
+  }, [syncAuthUser, user]);
+
+  const ensureCoachInviteCode = useCallback(async (): Promise<{
+    inviteCode: string | null;
+    error: string | null;
+  }> => {
+    if (!user || !profile) return { inviteCode: null, error: 'Sign in to access your invite code.' };
+    if (profile.inviteCode) return { inviteCode: profile.inviteCode, error: null };
+    const res = await ensureCoachInviteCodeInSupabase();
+    if (res.error) {
+      return { inviteCode: null, error: res.error };
+    }
+    if (res.inviteCode) {
+      setProfile((prev) => (prev ? { ...prev, inviteCode: res.inviteCode } : prev));
+      return { inviteCode: res.inviteCode, error: null };
+    }
+    return { inviteCode: profile.coachInviteCode || profile.id, error: null };
+  }, [profile, user]);
+
+  const effectiveViewRole: ViewRole =
+    role === 'both'
+      ? activeViewRole
+      : defaultViewRoleFor(role, { userId: profile?.id ?? null, coachId: profile?.coachId ?? null });
 
   return (
     <AuthContext.Provider
@@ -233,6 +302,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAthlete: role === 'athlete' || (role === 'both' && effectiveViewRole === 'athlete'),
         refreshProfile,
         updateProfile,
+        attachToCoach,
+        enableCoachDashboard,
+        ensureCoachInviteCode,
         signOut,
       }}
     >

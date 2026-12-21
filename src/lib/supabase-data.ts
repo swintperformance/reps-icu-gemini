@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { calculateWorkload } from "./strength-workload-adapter";
 import { friendlySupabaseError } from "./supabase-errors";
+import { normalizeInviteCode } from "./onboarding";
 import {
   formatDaySlot,
   isUuid,
@@ -455,3 +456,353 @@ export async function updateScheduledWorkoutInSupabase(
 
   return { error: error ? friendlySupabaseError("save your workout progress", error) : null };
 }
+
+function callRpc(name: string, args?: Record<string, unknown>) {
+  return (
+    supabase as unknown as {
+      rpc: (
+        fn: string,
+        params?: Record<string, unknown>,
+      ) => Promise<{ data: unknown; error: unknown }>;
+    }
+  ).rpc(name, args);
+}
+
+function isRpcMissingError(rawError: unknown): boolean {
+  if (!rawError || typeof rawError !== "object") return false;
+  const obj = rawError as { code?: unknown; message?: unknown };
+  const code = typeof obj.code === "string" ? obj.code.toUpperCase() : "";
+  const msg = typeof obj.message === "string" ? obj.message.toLowerCase() : "";
+  return (
+    code === "PGRST202" ||
+    code === "42883" ||
+    msg.includes("could not find the function") ||
+    msg.includes("function") && msg.includes("does not exist")
+  );
+}
+
+export interface CoachInviteLookupResult {
+  status: "valid" | "invalid" | "rpc_missing" | "error";
+  code: string | null;
+  coachId: string | null;
+  coachName: string | null;
+  error: string | null;
+}
+
+export async function validateCoachInviteCodeInSupabase(
+  rawCode: string,
+): Promise<CoachInviteLookupResult> {
+  const code = normalizeInviteCode(rawCode);
+  if (!code) {
+    return {
+      status: "invalid",
+      code: null,
+      coachId: null,
+      coachName: null,
+      error: "This invite link doesn’t have a valid coach code.",
+    };
+  }
+
+  try {
+    const { data, error } = await callRpc("lookup_coach_invite", { p_invite_code: code });
+    if (error) {
+      if (isRpcMissingError(error)) {
+        return {
+          status: "rpc_missing",
+          code,
+          coachId: null,
+          coachName: null,
+          error:
+            "Invite verification isn’t active in the database yet. Ask your coach to finish setup or sign up and connect once enabled.",
+        };
+      }
+      return {
+        status: "error",
+        code,
+        coachId: null,
+        coachName: null,
+        error: friendlySupabaseError("verify this coach invite link", error),
+      };
+    }
+
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | { coach_id?: unknown; coach_name?: unknown; valid?: unknown }
+      | null
+      | undefined;
+    if (!row || row.valid === false || typeof row.coach_id !== "string" || !row.coach_id.trim()) {
+      return {
+        status: "invalid",
+        code,
+        coachId: null,
+        coachName: null,
+        error: "This invite link is invalid or has expired. Ask your coach for a fresh link.",
+      };
+    }
+
+    return {
+      status: "valid",
+      code,
+      coachId: row.coach_id.trim(),
+      coachName:
+        typeof row.coach_name === "string" && row.coach_name.trim()
+          ? row.coach_name.trim()
+          : "Your Coach",
+      error: null,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      code,
+      coachId: null,
+      coachName: null,
+      error: friendlySupabaseError("verify this coach invite link", err),
+    };
+  }
+}
+
+export async function attachAthleteToCoachInSupabase(
+  rawCode: string,
+): Promise<{ coachId: string | null; coachName: string | null; error: string | null }> {
+  const code = normalizeInviteCode(rawCode);
+  if (!code) {
+    return {
+      coachId: null,
+      coachName: null,
+      error: "Enter a valid coach invite code before connecting.",
+    };
+  }
+
+  try {
+    const { data, error } = await callRpc("attach_athlete_to_coach", { p_invite_code: code });
+    if (error) {
+      if (isRpcMissingError(error)) {
+        return {
+          coachId: null,
+          coachName: null,
+          error:
+            "Coach invite linking requires the attach_athlete_to_coach RPC in Supabase. Ask your coach to enable it, then retry.",
+        };
+      }
+      return {
+        coachId: null,
+        coachName: null,
+        error: friendlySupabaseError("connect your account to this coach", error),
+      };
+    }
+
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | { coach_id?: unknown; coach_name?: unknown }
+      | null
+      | undefined;
+    if (!row || typeof row.coach_id !== "string" || !row.coach_id.trim()) {
+      return {
+        coachId: null,
+        coachName: null,
+        error: "That invite code could not be verified. Double-check the link and try again.",
+      };
+    }
+
+    return {
+      coachId: row.coach_id.trim(),
+      coachName:
+        typeof row.coach_name === "string" && row.coach_name.trim()
+          ? row.coach_name.trim()
+          : null,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      coachId: null,
+      coachName: null,
+      error: friendlySupabaseError("connect your account to this coach", err),
+    };
+  }
+}
+
+export async function enableCoachDashboardInSupabase(): Promise<{
+  role: "both" | "coach" | null;
+  error: string | null;
+}> {
+  try {
+    const { data, error } = await callRpc("enable_coach_dashboard");
+    if (error) {
+      if (isRpcMissingError(error)) {
+        return {
+          role: null,
+          error:
+            "Enabling the Coach Dashboard requires the enable_coach_dashboard RPC in Supabase. Ask your administrator to apply it, then try again.",
+        };
+      }
+      return {
+        role: null,
+        error: friendlySupabaseError("enable the Coach Dashboard", error),
+      };
+    }
+
+    const row = (Array.isArray(data) ? data[0] : data) as { role?: unknown } | string | null;
+    const returnedRole =
+      typeof row === "string"
+        ? row.toLowerCase()
+        : row && typeof row.role === "string"
+          ? row.role.toLowerCase()
+          : "both";
+    return {
+      role: returnedRole === "coach" ? "coach" : "both",
+      error: null,
+    };
+  } catch (err) {
+    return {
+      role: null,
+      error: friendlySupabaseError("enable the Coach Dashboard", err),
+    };
+  }
+}
+
+export async function ensureCoachInviteCodeInSupabase(): Promise<{
+  inviteCode: string | null;
+  rpcMissing: boolean;
+  error: string | null;
+}> {
+  try {
+    const { data, error } = await callRpc("ensure_coach_invite_code");
+    if (error) {
+      if (isRpcMissingError(error)) {
+        return { inviteCode: null, rpcMissing: true, error: null };
+      }
+      return {
+        inviteCode: null,
+        rpcMissing: false,
+        error: friendlySupabaseError("load your permanent coach invite code", error),
+      };
+    }
+
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | { invite_code?: unknown }
+      | string
+      | null
+      | undefined;
+    const rawCode =
+      typeof row === "string"
+        ? row
+        : row && typeof row.invite_code === "string"
+          ? row.invite_code
+          : "";
+    const normalized = normalizeInviteCode(rawCode);
+    if (!normalized) {
+      return {
+        inviteCode: null,
+        rpcMissing: false,
+        error: "We could not read a valid permanent invite code for your account.",
+      };
+    }
+    return { inviteCode: normalized, rpcMissing: false, error: null };
+  } catch (err) {
+    return {
+      inviteCode: null,
+      rpcMissing: false,
+      error: friendlySupabaseError("load your permanent coach invite code", err),
+    };
+  }
+}
+
+export interface AddOrInviteAthletePayload {
+  fullName: string;
+  email: string;
+  dob?: string | null;
+  sport?: string | null;
+  bodyweight?: number | null;
+  unit: "lb" | "kg";
+  roundingIncrement: 2.5 | 5;
+  maxes?: Record<string, number>;
+}
+
+export interface AddOrInviteAthleteResult {
+  status: "attached" | "invited" | "already_attached" | "rpc_missing" | "error";
+  athleteId: string | null;
+  message: string | null;
+  error: string | null;
+}
+
+export async function addOrInviteAthleteInSupabase(
+  payload: AddOrInviteAthletePayload,
+): Promise<AddOrInviteAthleteResult> {
+  try {
+    const cleanMaxes: Record<string, number> = {};
+    for (const [key, val] of Object.entries(payload.maxes ?? {})) {
+      if (key.trim() && Number.isFinite(val) && val > 0) {
+        cleanMaxes[key.trim()] = Math.round(val * 10) / 10;
+      }
+    }
+
+    const { data, error } = await callRpc("coach_add_or_invite_athlete", {
+      p_full_name: payload.fullName.trim(),
+      p_email: payload.email.trim().toLowerCase(),
+      p_date_of_birth: payload.dob?.trim() || null,
+      p_sport: payload.sport?.trim() || null,
+      p_bodyweight:
+        payload.bodyweight !== undefined &&
+        payload.bodyweight !== null &&
+        Number.isFinite(payload.bodyweight) &&
+        payload.bodyweight > 0
+          ? payload.bodyweight
+          : null,
+      p_weight_unit: payload.unit,
+      p_weight_rounding_increment: payload.roundingIncrement,
+      p_starting_maxes: cleanMaxes,
+    });
+
+    if (error) {
+      if (isRpcMissingError(error)) {
+        return {
+          status: "rpc_missing",
+          athleteId: null,
+          message: null,
+          error:
+            "Adding or inviting athletes directly requires the coach_add_or_invite_athlete RPC in Supabase. Share your permanent invite link or QR code to onboard athletes now.",
+        };
+      }
+      return {
+        status: "error",
+        athleteId: null,
+        message: null,
+        error: friendlySupabaseError("add or invite this athlete", error),
+      };
+    }
+
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | { status?: unknown; athlete_id?: unknown; message?: unknown }
+      | null
+      | undefined;
+    const rawStatus = typeof row?.status === "string" ? row.status.toLowerCase() : "invited";
+    const athleteId = typeof row?.athlete_id === "string" && row.athlete_id.trim() ? row.athlete_id.trim() : null;
+    const status: AddOrInviteAthleteResult["status"] =
+      rawStatus === "attached"
+        ? "attached"
+        : rawStatus === "already_attached"
+          ? "already_attached"
+          : "invited";
+
+    const defaultMsg =
+      status === "attached"
+        ? `${payload.fullName.trim()} was attached to your coaching roster.`
+        : status === "already_attached"
+          ? `${payload.fullName.trim()} is already connected to your roster.`
+          : `Saved pending invite for ${payload.email.trim()}. Share your invite link or QR code so they can claim their profile.`;
+
+    return {
+      status,
+      athleteId,
+      message: typeof row?.message === "string" && row.message.trim() ? row.message.trim() : defaultMsg,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      athleteId: null,
+      message: null,
+      error: friendlySupabaseError("add or invite this athlete", err),
+    };
+  }
+}
+
+

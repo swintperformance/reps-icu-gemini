@@ -1,8 +1,10 @@
 import { exerciseMax } from "./training";
 
-export type EffortMode = "ME" | "RE" | "DE";
+export type EffortMode = "ME" | "RE" | "DE" | "MP";
 export type DeSubType = "DE_loaded" | "DE_plyo" | "DE_ballistic";
 export type ViewerRole = "coach" | "athlete";
+/** Light structural factor used for loaded Movement Prep (MP) sets when no stronger fStruct is configured. */
+export const MP_LIGHT_F_STRUCT = 0.2;
 
 export type FormZone =
   "fresh_recovery" | "low_stress_adaptive" | "high_stress_adaptive" | "high_structural_load";
@@ -92,11 +94,13 @@ export interface SetLoadInput {
 export function baseIntensityForEffort(effortMode: EffortMode): number {
   if (effortMode === "ME") return 0.75;
   if (effortMode === "DE") return 0.55;
+  if (effortMode === "MP") return 0.35;
   return 0.65;
 }
 
 export function defaultRirForEffort(effortMode: EffortMode): number {
-  return effortMode === "ME" ? 3 : 5;
+  if (effortMode === "ME") return 3;
+  return 5;
 }
 
 export function estimateSetRirWithDrift(params: {
@@ -108,6 +112,10 @@ export function estimateSetRirWithDrift(params: {
   const { percent1RM, reps, effortMode, setIndex = 0 } = params;
   const safeReps = Math.max(1, reps);
   const safeIndex = Math.max(0, setIndex);
+
+  if (effortMode === "MP") {
+    return 5;
+  }
 
   if (effortMode === "DE") {
     const base =
@@ -188,7 +196,7 @@ export function restDensityFactor(restMinutes = 1.5): number {
 }
 
 export function calcSetNeuromuscularStress(set: SetLoadInput): number {
-  if (set.isPrep || set.eTier <= 0 || set.reps <= 0) return 0;
+  if (set.isPrep || set.effortMode === "MP" || set.eTier <= 0 || set.reps <= 0) return 0;
   const u = set.isUnilateral ? (set.unilateralEa === false ? 0.85 : 1.7) : 1.0;
   const r =
     set.percent1RM !== null && set.percent1RM !== undefined
@@ -232,7 +240,7 @@ export function calcSetNeuromuscularStress(set: SetLoadInput): number {
 }
 
 export function calcSetMetabolicStress(set: SetLoadInput): number {
-  if (set.isPrep) {
+  if (set.isPrep || set.effortMode === "MP") {
     const durationMinutes =
       set.durationMinutes !== undefined && Number.isFinite(set.durationMinutes)
         ? Math.max(0, set.durationMinutes)
@@ -264,22 +272,34 @@ export function calcSetMetabolicStress(set: SetLoadInput): number {
  * where W_sys = (implement_count * W_ext) + f_BW * BW and W_ref = 200 lb (90 kg).
  */
 export function calcSetMechanicalStress(set: SetLoadInput): number {
-  const fStruct =
-    set.fStruct !== undefined && Number.isFinite(set.fStruct) ? set.fStruct : set.eTier;
-  if (set.isPrep || fStruct <= 0 || set.reps <= 0) return 0;
+  const isMpOrPrep = set.isPrep || set.effortMode === "MP";
+  const implementCount = set.implementCount === 2 ? 2 : 1;
+  const wExt = implementCount * Math.max(0, set.externalLoad ?? 0);
   const sideMultiplier = set.isUnilateral && set.unilateralEa !== false ? 2 : 1;
   const repMultiplier =
     set.repMultiplier !== undefined && Number.isFinite(set.repMultiplier) && set.repMultiplier > 0
       ? set.repMultiplier
       : 1;
   const nTotal = set.reps * sideMultiplier * repMultiplier;
-  const implementCount = set.implementCount === 2 ? 2 : 1;
-  const wExt = implementCount * Math.max(0, set.externalLoad ?? 0);
+  const wRef = set.weightUnit === "kg" ? 90 : 200;
+
+  if (isMpOrPrep) {
+    // Unloaded Movement Prep stays strictly 0; loaded MP applies a light F_struct calculation.
+    if (wExt <= 0 || set.reps <= 0) return 0;
+    const lightFStruct =
+      set.fStruct !== undefined && Number.isFinite(set.fStruct) && set.fStruct > 0
+        ? Math.min(set.fStruct, 0.5)
+        : MP_LIGHT_F_STRUCT;
+    return lightFStruct * nTotal * Math.pow(wExt / wRef, 1.25);
+  }
+
+  const fStruct =
+    set.fStruct !== undefined && Number.isFinite(set.fStruct) ? set.fStruct : set.eTier;
+  if (fStruct <= 0 || set.reps <= 0) return 0;
   const fBw = Math.max(0, set.bodyweightFactor ?? 0);
   const bw = set.athleteBodyweight && set.athleteBodyweight > 0 ? set.athleteBodyweight : 0;
   const wSys = wExt + fBw * bw;
   if (wSys <= 0) return 0;
-  const wRef = set.weightUnit === "kg" ? 90 : 200;
   return fStruct * nTotal * Math.pow(wSys / wRef, 1.25);
 }
 
@@ -726,7 +746,7 @@ export function inferExerciseMetadata(
       isUnilateral,
       implementCount,
       bodyweightFactor: 0,
-      defaultEffortMode: "RE",
+      defaultEffortMode: "MP",
       isPrep: true,
     };
   }
@@ -892,7 +912,7 @@ export function parseWorkoutLineToSets(
   if (bracketMatch) {
     const tokens = (bracketMatch[1] ?? "").split(",").map((t) => t.trim());
     for (const tok of tokens) {
-      if (tok === "ME" || tok === "RE" || tok === "DE") effortMode = tok;
+      if (tok === "ME" || tok === "RE" || tok === "DE" || tok === "MP") effortMode = tok;
       if (tok === "DE_loaded" || tok === "DE_plyo" || tok === "DE_ballistic") {
         effortMode = "DE";
         deSubType = tok;
@@ -917,7 +937,8 @@ export function parseWorkoutLineToSets(
   const explicitRirEnd = rirMatch ? parseInt(rirMatch[1] ?? "0", 10) : null;
 
   const restMatch = scheme.match(/rest\s*(\d+(?:\.\d+)?)\s*(m|min|s|sec)?/i);
-  let restMinutes = effortMode === "ME" ? 2.0 : effortMode === "DE" ? 1.5 : 1.0;
+  let restMinutes =
+    effortMode === "ME" ? 2.0 : effortMode === "DE" ? 1.5 : effortMode === "MP" ? 0.25 : 1.0;
   if (restMatch) {
     const val = parseFloat(restMatch[1] ?? "0");
     const unit = (restMatch[2] || "m").toLowerCase();

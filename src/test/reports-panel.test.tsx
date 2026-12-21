@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { AuthProvider } from "@/components/auth-context";
@@ -132,7 +132,11 @@ describe("Unified Projected vs. Completed Reports", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("athlete-pending-reviews")).toHaveTextContent(/1 pending/i);
-      expect(screen.getByTestId("athlete-recent-sets")).toHaveTextContent(/225 lb × 5/i);
+      const recentTable = screen.getByTestId("athlete-recent-sets");
+      expect(within(recentTable).getByText("Weight")).toBeInTheDocument();
+      expect(within(recentTable).getByText("Reps")).toBeInTheDocument();
+      expect(within(recentTable).getByText("225 lb")).toBeInTheDocument();
+      expect(within(recentTable).getByText("5")).toBeInTheDocument();
     });
   });
 });

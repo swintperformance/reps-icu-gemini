@@ -36,6 +36,7 @@ describe("App routing", () => {
     const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
 
     expect(router.matchRoutes("/auth").at(-1)?.routeId).toBe("/auth");
+    expect(router.matchRoutes("/join").at(-1)?.routeId).toBe("/join");
     expect(router.matchRoutes("/reset-password").at(-1)?.routeId).toBe("/reset-password");
     expect(router.matchRoutes("/blocks").at(-1)?.routeId).toBe("/blocks");
   });

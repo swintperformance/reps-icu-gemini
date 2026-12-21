@@ -93,11 +93,14 @@ export function calculateWorkload(
             ? Number(value)
             : fallback;
 
-      const explicitMode = item.effort.match(/\b(ME|RE|DE)\b/i)?.[1]?.toUpperCase();
+      const explicitMode = item.effort.match(/\b(ME|RE|DE|MP)\b/i)?.[1]?.toUpperCase();
       const savedEffort = saved ? effortLabelToMode(saved.defaultEffort) : null;
       const effortMode =
         item.effortMode ??
-        (explicitMode === "ME" || explicitMode === "RE" || explicitMode === "DE"
+        (explicitMode === "ME" ||
+        explicitMode === "RE" ||
+        explicitMode === "DE" ||
+        explicitMode === "MP"
           ? explicitMode
           : savedEffort
             ? savedEffort.effortMode
@@ -137,8 +140,14 @@ export function calculateWorkload(
       const unilateralEa = isUnilateral && !hasExplicitSingleSideSuffix(item.exercise);
 
       const isPrep =
+        effortMode === "MP" ||
         Boolean(inferred.isPrep && !saved) ||
-        Boolean(saved && saved.defaultEffort === "Isometric / Mobility" && saved.eTier === 0) ||
+        Boolean(
+          saved &&
+            (saved.defaultEffort === "Isometric / Mobility" ||
+              saved.defaultEffort === "Movement Prep (MP)") &&
+            saved.eTier === 0,
+        ) ||
         resolvedETier === 0 ||
         /\b(mobility|stretch|warm[- ]?up|movement)\b/i.test(item.effort ?? "");
 
@@ -260,7 +269,11 @@ export function calculateWorkload(
           exerciseName: item.exercise,
           effortMode,
           eTier: isPrep ? 0 : resolvedETier,
-          fStruct: isPrep ? 0 : resolvedFStruct,
+          fStruct: isPrep
+            ? externalLoadInAthleteUnit > 0
+              ? resolvedFStruct
+              : 0
+            : resolvedFStruct,
           mTier: isPrep ? 0.25 : (item.mTier ?? tier(saved?.mTier, inferred.mTier)),
           isUnilateral,
           unilateralEa,
@@ -313,7 +326,7 @@ export function resolvePrescribedSetRestSeconds(
   blockRoundInterval: number | null,
   inBlockRestSeconds: number,
   set: { interval?: number; restIntervalSec?: number; intervalSec?: number },
-  effortMode: "ME" | "RE" | "DE",
+  effortMode: "ME" | "RE" | "DE" | "MP",
 ): number {
   const safeSec = (v: number | null | undefined) =>
     v !== null && v !== undefined && Number.isFinite(v) && v > 0 ? v : 0;
@@ -323,7 +336,7 @@ export function resolvePrescribedSetRestSeconds(
   const baseRest = blockSec > 0 ? blockSec : exRest;
   const combined = baseRest + safeSec(inBlockRestSeconds);
   if (combined > 0) return combined;
-  return effortMode === "ME" ? 120 : effortMode === "DE" ? 90 : 60;
+  return effortMode === "ME" ? 120 : effortMode === "DE" ? 90 : effortMode === "MP" ? 15 : 60;
 }
 
 export const dayIndex = (date: string) =>

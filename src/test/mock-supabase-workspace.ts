@@ -230,6 +230,123 @@ export function createMockSupabase(initialRole: "coach" | "athlete" | "both" = "
         },
       },
       from: (table: string) => makeQuery(table),
+      rpc: async (fn: string, args?: Record<string, unknown>) => {
+        if (fn === "lookup_coach_invite") {
+          const code = String(args?.["p_invite_code"] ?? "").trim();
+          const profiles = store.tables["profiles"] ?? [];
+          const coach = profiles.find(
+            (p) =>
+              (p["role"] === "coach" || p["role"] === "both") &&
+              (p["invite_code"] === code || p["coach_invite_code"] === code || p["id"] === code),
+          );
+          if (!coach) {
+            return { data: { valid: false }, error: null };
+          }
+          return {
+            data: {
+              valid: true,
+              coach_id: coach["id"],
+              coach_name: coach["full_name"] ?? "Coach",
+            },
+            error: null,
+          };
+        }
+        if (fn === "attach_athlete_to_coach") {
+          if (!store.user) {
+            return { data: null, error: { code: "42501", message: "Not authenticated" } };
+          }
+          const code = String(args?.["p_invite_code"] ?? "").trim();
+          const profiles = store.tables["profiles"] ?? [];
+          const coach = profiles.find(
+            (p) =>
+              (p["role"] === "coach" || p["role"] === "both") &&
+              (p["invite_code"] === code || p["coach_invite_code"] === code || p["id"] === code),
+          );
+          if (!coach) {
+            return { data: null, error: { code: "22023", message: "Invalid invite code" } };
+          }
+          const self = profiles.find((p) => p["id"] === store.user?.id);
+          if (self) {
+            self["coach_id"] = coach["id"];
+          }
+          return {
+            data: {
+              coach_id: coach["id"],
+              coach_name: coach["full_name"] ?? "Coach",
+            },
+            error: null,
+          };
+        }
+        if (fn === "ensure_coach_invite_code") {
+          if (!store.user) {
+            return { data: null, error: { code: "42501", message: "Not authenticated" } };
+          }
+          const profiles = store.tables["profiles"] ?? [];
+          const self = profiles.find((p) => p["id"] === store.user?.id);
+          if (self && !self["invite_code"]) {
+            self["invite_code"] = `coach-${String(store.user.id).slice(0, 8)}`;
+          }
+          return {
+            data: { invite_code: self?.["invite_code"] ?? `coach-${String(store.user.id).slice(0, 8)}` },
+            error: null,
+          };
+        }
+        if (fn === "coach_add_or_invite_athlete") {
+          if (!store.user) {
+            return { data: null, error: { code: "42501", message: "Not authenticated" } };
+          }
+          const email = String(args?.["p_email"] ?? "").trim().toLowerCase();
+          const fullName = String(args?.["p_full_name"] ?? "").trim();
+          const profiles = store.tables["profiles"] ?? [];
+          const existing = profiles.find((p) => String(p["email"] ?? "").toLowerCase() === email);
+          if (existing) {
+            if (existing["coach_id"] === store.user.id) {
+              return {
+                data: { status: "already_attached", athlete_id: existing["id"] },
+                error: null,
+              };
+            }
+            existing["coach_id"] = store.user.id;
+            return {
+              data: { status: "attached", athlete_id: existing["id"] },
+              error: null,
+            };
+          }
+          const inviteRow = {
+            id: `inv-${nextId++}`,
+            coach_id: store.user.id,
+            email,
+            full_name: fullName,
+            created_at: new Date().toISOString(),
+          };
+          (store.tables["coach_invites"] ??= []).push(inviteRow);
+          return {
+            data: { status: "invited", athlete_id: null },
+            error: null,
+          };
+        }
+        if (fn === "enable_coach_dashboard") {
+          if (!store.user) {
+            return { data: null, error: { code: "42501", message: "Not authenticated" } };
+          }
+          const profiles = store.tables["profiles"] ?? [];
+          const self = profiles.find((p) => p["id"] === store.user?.id);
+          if (self) {
+            self["role"] = "both";
+          }
+          const roles = (store.tables["user_roles"] ??= []);
+          if (!roles.some((r) => r["user_id"] === store.user?.id && r["role"] === "coach")) {
+            roles.push({
+              id: `r-coach-${nextId++}`,
+              user_id: store.user.id,
+              role: "coach",
+              created_at: new Date().toISOString(),
+            });
+          }
+          return { data: { role: "both" }, error: null };
+        }
+        return { data: null, error: { code: "PGRST202", message: `Function ${fn} not found` } };
+      },
     },
   };
 }

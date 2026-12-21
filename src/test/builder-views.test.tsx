@@ -971,7 +971,7 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
       "Dynamic Effort - Light",
       "Dynamic Effort - Plyometric",
       "Repetition Effort",
-      "Movement",
+      "Movement Prep (MP)",
     ]);
 
     // 3. Switch to Dynamic Effort - Heavy -> shows %1RM, Reps, Int
@@ -991,11 +991,12 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
     fireEvent.blur(rirInput);
     expect(rirInput.value).toBe("1");
 
-    // 4. Switch to Movement -> strips %1RM and Weight inputs, keeps Reps & Int
+    // 4. Switch to Movement Prep (MP) -> defaults to Work/Rest Interval mode (Time, Int, Rest) and keeps Weight column since Back Squat has 1RM load basis
     fireEvent.change(effortSelect, { target: { value: "movement" } });
-    expect(screen.queryByTestId("week-set-weight-0-0-0-0")).not.toBeInTheDocument();
-    expect(within(setsHead).getByText("Reps")).toBeInTheDocument();
+    expect(within(setsHead).getByText("Time")).toBeInTheDocument();
     expect(within(setsHead).getByText("Int")).toBeInTheDocument();
+    expect(within(setsHead).getByText("Rest")).toBeInTheDocument();
+    expect(within(setsHead).getByText("Weight")).toBeInTheDocument();
 
     // Switch back to Max Effort -> restores %1RM & Reps
     fireEvent.change(effortSelect, { target: { value: "max_effort" } });
