@@ -21,6 +21,7 @@ import {
   exerciseMax,
   findExerciseInLibrary,
   inferImplementCountFromName,
+  isListBlock,
   isRestBlock,
   isSetRirManual,
   resolveExerciseFStruct,
@@ -77,8 +78,12 @@ export function calculateWorkload(
 
   for (const block of workout.blocks) {
     if (isRestBlock(block)) continue;
+    const isCircuitBlock = !isListBlock(block);
     const blockRoundInterval =
-      block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0
+      isCircuitBlock &&
+      block.roundInterval !== undefined &&
+      block.roundInterval !== null &&
+      block.roundInterval > 0
         ? block.roundInterval
         : null;
     const inBlockRest = blockInBlockRestSeconds(block);

@@ -17,10 +17,11 @@ import {
 } from "@/lib/supabase-data";
 import { initialsFromName } from "@/lib/supabase-mappers";
 import { friendlySupabaseError } from "@/lib/supabase-errors";
-import type { UserProfile } from "@/lib/auth";
+import { canAssignToAthlete, type UserProfile } from "@/lib/auth";
 import {
   SAVED_BLOCKS_STORAGE_KEY,
   assignProgram,
+  assignSavedWorkout,
   createCustomExerciseRecord,
   duplicateSavedBlockTemplate,
   loadPersistedSavedBlocks,
@@ -471,7 +472,14 @@ function useTrainingState() {
     const cloned = assignProgram(program, athlete, start, undefined, dayMapping);
     setScheduled((prev) => [...prev, ...cloned]);
     saveAthlete({ ...athlete, program: program.name });
-    if (userId && isCoachCapable) {
+    if (
+      userId &&
+      canAssignToAthlete({
+        userId,
+        role: auth.role,
+        targetAthleteId: athlete.id,
+      })
+    ) {
       void insertScheduledWorkoutsInSupabase(cloned, athlete, exercises).then(({ data, error }) => {
         if (error) {
           reportError("Assign program", error);
@@ -482,6 +490,31 @@ function useTrainingState() {
           setScheduled((prev) => [...prev.filter((w) => !tempIds.has(w.id)), ...data]);
         }
       });
+    }
+  };
+
+  const assignWorkout = (workout: Workout, athlete: Athlete, date: string) => {
+    const sessionCopy = assignSavedWorkout(workout, athlete, date);
+    setScheduled((prev) => [...prev, sessionCopy]);
+    if (
+      userId &&
+      canAssignToAthlete({
+        userId,
+        role: auth.role,
+        targetAthleteId: athlete.id,
+      })
+    ) {
+      void insertScheduledWorkoutsInSupabase([sessionCopy], athlete, exercises).then(
+        ({ data, error }) => {
+          if (error) {
+            reportError("Assign workout", error);
+            return;
+          }
+          if (data.length > 0) {
+            setScheduled((prev) => [...prev.filter((w) => w.id !== sessionCopy.id), ...data]);
+          }
+        },
+      );
     }
   };
 
@@ -528,6 +561,7 @@ function useTrainingState() {
     dismissOneRmReview,
     logBodyweight,
     assign,
+    assignWorkout,
     updateScheduled,
     setPrograms: saveProgramsWithSync,
     setWorkouts: saveWorkoutsWithSync,

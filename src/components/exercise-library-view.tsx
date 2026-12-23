@@ -456,6 +456,21 @@ export function ExerciseEditorModal({
   const defaultEffortDisplay = value.deSubType
     ? `${value.defaultEffort} (${value.deSubType.replace("DE_", "DE · ")})`
     : value.defaultEffort;
+  const defaultLoadTypeDisplay = value.defaultLoadType?.trim() || loadBasisLabel(value.loadBasis);
+  const defaultTrackingModeDisplay =
+    value.defaultTrackingMode?.trim() ||
+    (() => {
+      if (bankDefaults.includes("interval") && !bankDefaults.includes("reps")) {
+        return "Interval (Work / Rest)";
+      }
+      if (bankDefaults.includes("distance_or_time") && !bankDefaults.includes("reps")) {
+        return "Time / Distance";
+      }
+      if (bankDefaults.includes("pct_1rm")) return "%1RM / Reps";
+      if (bankDefaults.includes("weight")) return "Weight / Reps";
+      if (bankDefaults.includes("interval")) return "Interval / Reps";
+      return "Reps";
+    })();
 
   return (
     <Dialog
@@ -589,6 +604,8 @@ export function ExerciseEditorModal({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <ReadOnlyMetric label="Category" value={value.category} />
               <ReadOnlyMetric label="Default Effort Mode" value={defaultEffortDisplay} />
+              <ReadOnlyMetric label="Default Load Type" value={defaultLoadTypeDisplay} />
+              <ReadOnlyMetric label="Default Tracking Mode" value={defaultTrackingModeDisplay} />
               <ReadOnlyMetric label="Load Basis" value={loadBasisLabel(value.loadBasis)} />
               <ReadOnlyMetric label="E-Tier" value={value.eTier.toFixed(2)} />
               <ReadOnlyMetric label="M-Tier" value={value.mTier.toFixed(2)} />

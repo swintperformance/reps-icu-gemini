@@ -30,21 +30,26 @@ import {
 } from "@/lib/workoutBuilderParser";
 import {
   SET_TEST_MODE_OPTIONS,
+  appendBlockItemSet,
   blockItems,
   blockWorkItems,
   createCustomExerciseRecord,
   createSavedBlockTemplate,
+  isListBlock,
   isRestBlockItem,
   isSetRirManual,
   newBlock,
   newSubExercise,
+  normalizeBlockType,
   parseClockSeconds,
   removeBlockItem,
+  removeBlockItemSet,
   reorderBlockExercises,
   resizeBlockRounds,
   resolveAutoProjectedRir,
   resolveFinalSetRir,
   resolveSetTestMode,
+  setBlockType,
   updateBlockItemSet,
   type Block,
   type CoachExerciseAttributeToken,
@@ -288,12 +293,13 @@ export function BlockLibraryView({
                     <td data-label="Structure & Time" className="exlib-muted-cell tabular-nums">
                       <span className="inline-flex items-center gap-1.5">
                         <Clock size={12} />
-                        {rounds} rnds
-                        {sb.block.roundInterval && sb.block.roundInterval > 0
-                          ? ` @ ${sessionClock(sb.block.roundInterval)}`
-                          : " · per-set"}
-                        {" · "}
-                        {sessionClock(durationSec)}
+                        {isListBlock(sb.block)
+                          ? `List · ${sessionClock(durationSec)}`
+                          : `Circuit · ${rounds} rnds${
+                              sb.block.roundInterval && sb.block.roundInterval > 0
+                                ? ` @ ${sessionClock(sb.block.roundInterval)}`
+                                : " · per-set"
+                            } · ${sessionClock(durationSec)}`}
                       </span>
                     </td>
                     <td data-label="Actions">
@@ -469,8 +475,7 @@ export function BlockEditorModal({
           {value === "new" ? "Create saved block" : `Edit block · ${value.name}`}
         </DialogTitle>
         <DialogDescription className="dialog-subtitle">
-          Configure block rounds, timing, exercises, effort presets, and Test Set / Final RIR
-          defaults.
+          Configure block type, exercises, effort presets, and Test Set / Final RIR defaults.
         </DialogDescription>
 
         <form
@@ -482,17 +487,20 @@ export function BlockEditorModal({
               setError("Block name is required.");
               return;
             }
+            const tags = isListBlock(block)
+              ? ["list"]
+              : [
+                  `${Math.max(1, block.sets.length)}x${
+                    block.roundInterval && block.roundInterval > 0
+                      ? sessionClock(block.roundInterval)
+                      : "Set"
+                  }`,
+                ];
             const template = createSavedBlockTemplate(
               { ...block, title: cleanName },
               cleanName,
               category,
-              [
-                `${Math.max(1, block.sets.length)}x${
-                  block.roundInterval && block.roundInterval > 0
-                    ? sessionClock(block.roundInterval)
-                    : "Set"
-                }`,
-              ],
+              tags,
             );
             const finalTemplate: SavedBlock =
               value === "new" ? template : { ...template, id: value.id };
@@ -532,87 +540,111 @@ export function BlockEditorModal({
             </label>
 
             <label className="block">
-              <span className="input-label">Rounds (Rnds)</span>
-              <input
-                className="input tabular-nums"
-                type="number"
-                inputMode="numeric"
-                enterKeyHint="done"
-                autoComplete="off"
-                min={1}
-                max={20}
-                aria-label="Block rounds"
-                value={rounds}
+              <span className="input-label">Block type</span>
+              <select
+                className="input"
+                aria-label="Block type"
+                title="Circuit: shared rounds and optional round interval. List: sequential exercises without rounds or block interval."
+                value={normalizeBlockType(block.blockType)}
                 onChange={(e) => {
-                  const n = Math.max(1, Math.min(20, Number(e.target.value) || 1));
-                  setBlock((prev) => resizeBlockRounds(prev, n));
+                  const nextType = normalizeBlockType(e.target.value);
+                  setBlock((prev) => setBlockType(prev, nextType));
+                  if (nextType === "list") setIntervalText("");
                 }}
-              />
+              >
+                <option value="circuit">Circuit</option>
+                <option value="list">List</option>
+              </select>
             </label>
 
-            <label className="block">
-              <span className="input-label">
-                Block interval (Int · Est. {sessionClock(durationSec)})
-              </span>
-              <input
-                className="input tabular-nums"
-                type="text"
-                inputMode="numeric"
-                enterKeyHint="done"
-                autoComplete="off"
-                placeholder="00:00 (optional)"
-                aria-label="Block interval"
-                value={intervalText}
-                onChange={(e) => setIntervalText(e.target.value)}
-                onBlur={() => {
-                  const parsed = parseClockSeconds(intervalText);
-                  if (parsed === null) {
-                    setIntervalText(
-                      block.roundInterval && block.roundInterval > 0
-                        ? sessionClock(block.roundInterval)
-                        : "",
-                    );
-                    return;
-                  }
-                  const nextInt = parsed > 0 ? parsed : null;
-                  setBlock((prev) => ({ ...prev, roundInterval: nextInt }));
-                  setIntervalText(nextInt ? sessionClock(nextInt) : "");
-                }}
-              />
-            </label>
-          </div>
+            {!isListBlock(block) && (
+              <>
+                <label className="block">
+                  <span className="input-label">Rounds (Rnds)</span>
+                  <input
+                    className="input tabular-nums"
+                    type="number"
+                    inputMode="numeric"
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    min={1}
+                    max={20}
+                    aria-label="Block rounds"
+                    value={rounds}
+                    onChange={(e) => {
+                      const n = Math.max(1, Math.min(20, Number(e.target.value) || 1));
+                      setBlock((prev) => resizeBlockRounds(prev, n));
+                    }}
+                  />
+                </label>
 
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            {(() => {
-              const resolved = resolveBlockTimer(block);
-              const timerEnabled = block.timerEnabled !== false;
-              return (
-                <button
-                  type="button"
-                  aria-pressed={timerEnabled}
-                  className={`coach-block-timer-toggle ${timerEnabled ? `is-${resolved.mode}` : "is-off"}`}
-                  onClick={() =>
-                    setBlock((prev) => ({
-                      ...prev,
-                      timerEnabled: prev.timerEnabled === false ? true : false,
-                    }))
-                  }
-                >
-                  <Timer size={11} />
-                  <span>
-                    Block timer:{" "}
-                    {!timerEnabled
-                      ? "Off"
-                      : resolved.mode === "work_rest"
-                        ? "W/R"
-                        : resolved.mode === "interval"
-                          ? "Int"
-                          : "Off"}
+                <label className="block">
+                  <span className="input-label">
+                    Block interval (Int · Est. {sessionClock(durationSec)})
                   </span>
-                </button>
-              );
-            })()}
+                  <input
+                    className="input tabular-nums"
+                    type="text"
+                    inputMode="numeric"
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    placeholder="00:00 (optional)"
+                    aria-label="Block interval"
+                    value={intervalText}
+                    onChange={(e) => setIntervalText(e.target.value)}
+                    onBlur={() => {
+                      const parsed = parseClockSeconds(intervalText);
+                      if (parsed === null) {
+                        setIntervalText(
+                          block.roundInterval && block.roundInterval > 0
+                            ? sessionClock(block.roundInterval)
+                            : "",
+                        );
+                        return;
+                      }
+                      const nextInt = parsed > 0 ? parsed : null;
+                      setBlock((prev) => ({ ...prev, roundInterval: nextInt }));
+                      setIntervalText(nextInt ? sessionClock(nextInt) : "");
+                    }}
+                  />
+                </label>
+              </>
+            )}
           </div>
+
+          {!isListBlock(block) && (
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {(() => {
+                const resolved = resolveBlockTimer(block);
+                const timerEnabled = block.timerEnabled !== false;
+                return (
+                  <button
+                    type="button"
+                    aria-pressed={timerEnabled}
+                    className={`coach-block-timer-toggle ${timerEnabled ? `is-${resolved.mode}` : "is-off"}`}
+                    onClick={() =>
+                      setBlock((prev) => ({
+                        ...prev,
+                        timerEnabled: prev.timerEnabled === false ? true : false,
+                      }))
+                    }
+                  >
+                    <Timer size={11} />
+                    <span>
+                      Block timer:{" "}
+                      {!timerEnabled
+                        ? "Off"
+                        : resolved.mode === "work_rest"
+                          ? "W/R"
+                          : resolved.mode === "interval"
+                            ? "Int"
+                            : "Off"}
+                    </span>
+                  </button>
+                );
+              })()}
+            </div>
+          )}
 
           <div className="grid gap-2">
             <div className="flex items-center justify-between">
@@ -1001,10 +1033,36 @@ export function BlockEditorModal({
                                   </select>
                                 );
                               })()}
+                            {isListBlock(block) && (
+                              <button
+                                type="button"
+                                className="coach-icon-btn h-5 w-5 shrink-0"
+                                disabled={item.sets.length <= 1}
+                                aria-label={`Remove ${item.exercise} set ${sIdx + 1}`}
+                                title={`Remove set ${sIdx + 1}`}
+                                onClick={() =>
+                                  setBlock((prev) => removeBlockItemSet(prev, itemIdx, sIdx))
+                                }
+                              >
+                                ×
+                              </button>
+                            )}
                           </div>
                         );
                       })}
                     </div>
+                    {isListBlock(block) && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          className="coach-action-btn text-[10px] py-0.5 px-1.5"
+                          aria-label={`Add set to ${item.exercise}`}
+                          onClick={() => setBlock((prev) => appendBlockItemSet(prev, itemIdx))}
+                        >
+                          + Set
+                        </button>
+                      </div>
+                    )}
 
                     {!hideTestAndFinalRir &&
                       finalSet &&

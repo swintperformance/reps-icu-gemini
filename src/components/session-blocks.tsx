@@ -22,6 +22,7 @@ import {
   isRestBlockItem,
   isSafeMediaUrl,
   isSetRirManual,
+  normalizeBlockType,
   resolveAutoProjectedRir,
   resolveEffectiveDefaultAttributes,
   resolveFinalSetRir,
@@ -255,7 +256,13 @@ export function SessionBlocks({
                 {done && <Check size={15} />}
                 {upcoming && <Lock size={13} />}
                 <h2>{blockBannerTitle(block, blockIndex, workout.category)}</h2>
-                {!isOverview && (
+                <span
+                  className="ml-1.5 rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                  data-testid={`player-block-type-${blockIndex}`}
+                >
+                  {normalizeBlockType(block.blockType) === "list" ? "List" : "Circuit"}
+                </span>
+                {!isOverview && normalizeBlockType(block.blockType) !== "list" && (
                   <div className="player-block-timer-controls">
                     <span
                       className={`player-block-timer-mode mode-${resolvedTimer.mode}`}
@@ -300,20 +307,46 @@ export function SessionBlocks({
                   const coachOverride = savedExercise
                     ? (coachExerciseDefaults[savedExercise.id] ?? null)
                     : null;
+                  const hasExplicitItemAttrs = Boolean(
+                    item.attributes && item.attributes.length > 0,
+                  );
+                  const isMpExercise =
+                    item.effortMode === "MP" ||
+                    savedExercise?.defaultEffort === "Movement Prep (MP)";
                   const hasOverrideOrBankAttrs = Boolean(
-                    !(item.attributes && item.attributes.length > 0) &&
+                    !hasExplicitItemAttrs &&
+                      savedExercise &&
                       ((coachOverride && coachOverride.length > 0) ||
-                        (savedExercise?.defaultAttributes &&
-                          savedExercise.defaultAttributes.length > 0)),
+                        (savedExercise.defaultAttributes &&
+                          savedExercise.defaultAttributes.length > 0) ||
+                        isMpExercise),
                   );
                   const effectiveDefaultAttrs =
                     hasOverrideOrBankAttrs && savedExercise
                       ? resolveEffectiveDefaultAttributes(savedExercise, coachOverride)
                       : null;
-                  const inputMode =
-                    effectiveDefaultAttrs
-                      ? effectiveDefaultAttrs.includes("distance_or_time") &&
-                        !effectiveDefaultAttrs.includes("reps")
+                  const explicitHasWeightOrPct = Boolean(
+                    hasExplicitItemAttrs &&
+                      item.attributes!.some((a) => a === "weight" || a === "percent"),
+                  );
+                  const explicitHasTimeOrIntervalOnly = Boolean(
+                    hasExplicitItemAttrs &&
+                      item.attributes!.some((a) => a === "time" || a === "interval") &&
+                      !item.attributes!.includes("reps") &&
+                      !explicitHasWeightOrPct,
+                  );
+                  const inputMode = hasExplicitItemAttrs
+                    ? explicitHasTimeOrIntervalOnly
+                      ? "time"
+                      : explicitHasWeightOrPct
+                        ? "weight-reps"
+                        : "reps"
+                    : effectiveDefaultAttrs
+                      ? (effectiveDefaultAttrs.includes("distance_or_time") ||
+                          effectiveDefaultAttrs.includes("interval")) &&
+                        !effectiveDefaultAttrs.includes("reps") &&
+                        !effectiveDefaultAttrs.includes("weight") &&
+                        !effectiveDefaultAttrs.includes("pct_1rm")
                         ? "time"
                         : effectiveDefaultAttrs.includes("weight") ||
                             effectiveDefaultAttrs.includes("pct_1rm")
@@ -332,8 +365,9 @@ export function SessionBlocks({
                     athlete && hasAnyPercent
                       ? exerciseMaxEntry(athlete.maxes, item.exercise)
                       : undefined;
-                  const showWeightColumn =
-                    effectiveDefaultAttrs
+                  const showWeightColumn = hasExplicitItemAttrs
+                    ? explicitHasWeightOrPct || exerciseRequiresWeight(item, savedExercise)
+                    : effectiveDefaultAttrs
                       ? effectiveDefaultAttrs.includes("weight") ||
                         effectiveDefaultAttrs.includes("pct_1rm")
                       : inputMode === "weight-reps" ||
@@ -618,10 +652,12 @@ export function SessionBlocks({
                                       value={set.weight ?? ""}
                                       onChange={(e) => {
                                         if (isOverview) return;
+                                        const rawVal = e.target.value.trim();
+                                        const parsed = rawVal === "" ? null : Number(rawVal);
                                         const weight =
-                                          e.target.value === ""
+                                          parsed === null || !Number.isFinite(parsed)
                                             ? null
-                                            : Math.max(0, Number(e.target.value));
+                                            : Math.max(0, parsed);
                                         updateSet(blockIndex, item, roundIndex, {
                                           weight,
                                           weightSource: weight === null ? null : "manual",
@@ -660,13 +696,15 @@ export function SessionBlocks({
                                     placeholder={inputMode === "time" ? "—" : ""}
                                     onChange={(e) => {
                                       if (isOverview) return;
+                                      const parsed = Number(e.target.value);
+                                      const safeVal = Number.isFinite(parsed) ? parsed : 0;
                                       updateSet(
                                         blockIndex,
                                         item,
                                         roundIndex,
                                         inputMode === "time"
-                                          ? { workSeconds: Math.max(0, Number(e.target.value)) }
-                                          : { reps: Math.max(1, Number(e.target.value)) },
+                                          ? { workSeconds: Math.max(0, safeVal) }
+                                          : { reps: Math.max(1, safeVal) },
                                       );
                                     }}
                                   />

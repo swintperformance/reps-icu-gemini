@@ -1,5 +1,5 @@
 import { format } from 'date-fns';
-import { blockDisplayName, blockInBlockRestSeconds, blockWorkItems, exerciseMax, isRestBlock, workingWeight, type Athlete, type Block, type SavedTimerSnapshot, type Scheduled, type Workout } from './training';
+import { blockDisplayName, blockInBlockRestSeconds, blockWorkItems, exerciseMax, isListBlock, isRestBlock, workingWeight, type Athlete, type Block, type SavedTimerSnapshot, type Scheduled, type Workout } from './training';
 export type TimerSegment = { label: string; phase: 'Work' | 'Rest'; seconds: number };
 export type IntervalKind = 'block' | 'exercise' | 'rest' | 'none';
 export type ResolvedBlockTimerMode = 'work_rest' | 'interval' | 'off';
@@ -21,6 +21,7 @@ export type SessionStep = {
   baseSeconds: number;
   workSeconds: number;
   restIntervalSec?: number;
+  workIncludedInBase?: boolean;
 };
 export type StepRestRecord = {
   step: SessionStep;
@@ -72,7 +73,7 @@ export function resolveBlockTimer(block: Block): ResolvedBlockTimer {
   if (workItems.length === 0) {
     return { mode: 'off', reason: 'empty' };
   }
-  if (block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0) {
+  if (!isListBlock(block) && block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0) {
     return {
       mode: 'interval',
       intervalSec: Math.round(block.roundInterval),
@@ -133,8 +134,8 @@ export function sessionClock(seconds: number): string {
   if (hours > 0) return `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
 }
-function stepDurationSeconds(step: Pick<SessionStep, 'intervalKind' | 'timerMode' | 'baseSeconds' | 'workSeconds'>): number {
-  if (step.intervalKind === 'block' || step.intervalKind === 'rest' || step.timerMode === 'work_rest') {
+function stepDurationSeconds(step: Pick<SessionStep, 'intervalKind' | 'timerMode' | 'baseSeconds' | 'workSeconds' | 'workIncludedInBase'>): number {
+  if (step.intervalKind === 'block' || step.intervalKind === 'rest' || step.timerMode === 'work_rest' || step.workIncludedInBase) {
     return Math.max(0, step.baseSeconds);
   }
   if (step.intervalKind === 'exercise') return Math.max(0, step.workSeconds) + Math.max(0, step.baseSeconds);
@@ -159,11 +160,12 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
 
   const timerDisabled = block.timerEnabled === false;
   const resolved = resolveBlockTimer(block);
+  const isList = isListBlock(block);
   const hasBlockInterval =
-    !timerDisabled && block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0;
+    !timerDisabled && !isList && block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0;
   const workItems = blockWorkItems(block);
   const workSubCount = (block.subExercises ?? []).filter(s => s.kind !== 'rest').length;
-  const isCircuit = workSubCount > 0;
+  const isCircuit = !isList && workSubCount > 0;
   const inBlockRest = timerDisabled ? 0 : blockInBlockRestSeconds(block);
   const displayName = blockDisplayName(block);
   block.sets.forEach((set, roundIndex) => {
@@ -202,6 +204,16 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
       baseSeconds = fallbackExInterval + inBlockRest;
     }
 
+    const workIncludedInBase =
+      resolved.mode === 'interval' &&
+      !hasBlockInterval &&
+      !isCircuit &&
+      workItems.length === 1 &&
+      activeWorkSeconds > 0 &&
+      baseSeconds >= activeWorkSeconds &&
+      (workItems[0]!.effortMode === 'MP' ||
+        /\bmovement\s*prep\b/i.test(workItems[0]!.effort) ||
+        (set.restIntervalSec ?? 0) > 0);
     const label = isCircuit || hasBlockInterval
       ? `${displayName} · Round ${roundIndex + 1}`
       : `${block.exercise} · Set ${roundIndex + 1}`;
@@ -215,6 +227,7 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
       baseSeconds,
       workSeconds: activeWorkSeconds,
       ...(restIntervalSec > 0 ? { restIntervalSec } : {}),
+      ...(workIncludedInBase ? { workIncludedInBase: true } : {}),
     });
   });
 
@@ -236,12 +249,56 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
   }
   return steps;
 }
+function estimateListBlockSeconds(block: Block, isLastBlock: boolean): number {
+  const workItems = blockWorkItems(block);
+  let total = 0;
+  for (const item of workItems) {
+    for (const set of item.sets) {
+      const work = Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0);
+      const rest = Math.max(0, set.restIntervalSec ?? 0);
+      const interval = Math.max(0, set.intervalSec ?? set.interval ?? 0);
+      if (work > 0 && rest > 0) {
+        total += work + rest;
+      } else if (interval > 0) {
+        total += Math.max(interval, work);
+      } else if (work > 0) {
+        total += work;
+      } else {
+        total += DEFAULT_UNTIMED_SET_SECONDS;
+      }
+    }
+  }
+  if (block.timerEnabled !== false) {
+    total += blockInBlockRestSeconds(block);
+  }
+  if (
+    block.restAfterSeconds !== undefined &&
+    block.restAfterSeconds !== null &&
+    block.restAfterSeconds > 0 &&
+    !isLastBlock
+  ) {
+    total += block.restAfterSeconds;
+  }
+  return total;
+}
+
 export function estimateBlockSeconds(block: Block, options?: { isLastBlock?: boolean }): number {
-  const totalBlocks = options?.isLastBlock === false ? 2 : 1;
+  const isLastBlock = options?.isLastBlock !== false;
+  if (isRestBlock(block)) {
+    return Math.max(5, block.restSeconds ?? 60);
+  }
+  if (isListBlock(block)) {
+    return estimateListBlockSeconds(block, isLastBlock);
+  }
+  const totalBlocks = isLastBlock ? 1 : 2;
   return buildBlockSteps(block, 0, totalBlocks).reduce((total, step) => total + stepDurationSeconds(step), 0);
 }
 export function estimateWorkoutSeconds(workout: Workout): number {
-  return sessionSteps(workout).reduce((total, step) => total + stepDurationSeconds(step), 0);
+  return workout.blocks.reduce(
+    (total, block, idx) =>
+      total + estimateBlockSeconds(block, { isLastBlock: idx === workout.blocks.length - 1 }),
+    0,
+  );
 }
 export function formatProjectedDuration(seconds: number): string {
   return `Est. ${sessionClock(seconds)}`;

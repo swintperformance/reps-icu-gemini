@@ -14,6 +14,7 @@ import {
   exerciseMax,
   findExerciseInLibrary,
   inferImplementCountFromName,
+  isListBlock,
   isRestBlock,
   isRestBlockItem,
   isSetRirManual,
@@ -1108,13 +1109,17 @@ export function serializeWorkoutToText(workout: Workout): string {
       return;
     }
     const title = block.title?.trim() || `Block ${blockIndex + 1}`;
-    const rounds = Math.max(1, block.sets.length);
-    if (block.roundInterval && block.roundInterval > 0) {
-      lines.push(`${title} ${rounds}x${formatDurationCompact(block.roundInterval)}`);
-    } else if (block.sets[0]?.interval && block.sets[0].interval > 0) {
-      lines.push(`${title} ${rounds}x${formatDurationCompact(block.sets[0].interval)}`);
+    if (isListBlock(block)) {
+      lines.push(`${title} [list]`);
     } else {
-      lines.push(`${title} ${rounds}x60s`);
+      const rounds = Math.max(1, block.sets.length);
+      if (block.roundInterval && block.roundInterval > 0) {
+        lines.push(`${title} ${rounds}x${formatDurationCompact(block.roundInterval)}`);
+      } else if (block.sets[0]?.interval && block.sets[0].interval > 0) {
+        lines.push(`${title} ${rounds}x${formatDurationCompact(block.sets[0].interval)}`);
+      } else {
+        lines.push(`${title} ${rounds}x60s`);
+      }
     }
 
     blockWorkItems(block).forEach((item) => {
@@ -1167,7 +1172,7 @@ export function applyWorkoutCadenceAdjustment(
   const next = cloneWorkout(workout);
   next.blocks.forEach((block) => {
     if (isRestBlock(block)) return;
-    if (block.roundInterval && block.roundInterval > 0) {
+    if (!isListBlock(block) && block.roundInterval && block.roundInterval > 0) {
       block.roundInterval = adjustIntervalWithCadence(
         block.roundInterval,
         options.cadenceSecondsDelta ?? 0,
@@ -1200,7 +1205,7 @@ export function applyProgramProgression(workout: Workout, options: ProgressionOp
   next.blocks.forEach((block) => {
     if (isRestBlock(block)) return;
     if (roundIntervalDelta !== 0) {
-      if (block.roundInterval && block.roundInterval > 0) {
+      if (!isListBlock(block) && block.roundInterval && block.roundInterval > 0) {
         block.roundInterval = Math.max(10, block.roundInterval + roundIntervalDelta);
       } else {
         block.sets.forEach((s) => {

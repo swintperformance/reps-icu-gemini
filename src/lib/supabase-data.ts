@@ -24,13 +24,14 @@ import {
   type SupabaseWorkoutLibraryRow,
 } from "./supabase-mappers";
 import { normalizeCoachAttributeTokens, type CoachExerciseAttributeToken } from "./exercise-library";
-import type {
-  Athlete,
-  Exercise,
-  PendingOneRmReview,
-  Program,
-  Scheduled,
-  Workout,
+import {
+  normalizeBlocksForSave,
+  type Athlete,
+  type Exercise,
+  type PendingOneRmReview,
+  type Program,
+  type Scheduled,
+  type Workout,
 } from "./training";
 
 // Untyped PostgREST table handle for live columns/tables that are newer than types.ts.
@@ -407,7 +408,7 @@ export async function saveProgramToSupabase(
         mesocycle_index: Math.floor((weekNumber - 1) / Math.max(1, program.blockLength)) + 1,
         title: d.workout.name,
         raw_text: null,
-        blocks: d.workout.blocks as unknown as NonNullable<Json>,
+        blocks: normalizeBlocksForSave(d.workout.blocks) as unknown as NonNullable<Json>,
       };
     });
     const { error: insError } = await supabase.from("program_template_days").insert(dayRows);
@@ -426,7 +427,7 @@ export async function saveWorkoutToSupabase(
       .from("workout_library")
       .update({
         title: workout.name,
-        blocks: workout.blocks as unknown as NonNullable<Json>,
+        blocks: normalizeBlocksForSave(workout.blocks) as unknown as NonNullable<Json>,
       })
       .eq("id", workout.id);
     return { id: workout.id, error: error ? friendlySupabaseError("save this workout", error) : null };
@@ -437,7 +438,7 @@ export async function saveWorkoutToSupabase(
       coach_id: coachId,
       title: workout.name,
       raw_text: null,
-      blocks: workout.blocks as unknown as NonNullable<Json>,
+      blocks: normalizeBlocksForSave(workout.blocks) as unknown as NonNullable<Json>,
     })
     .select("id")
     .single();
@@ -464,7 +465,7 @@ export async function insertScheduledWorkoutsInSupabase(
       week_number: weekNumber,
       mesocycle_index: 1,
       title: s.name,
-      prescribed_blocks: s.blocks as unknown as NonNullable<Json>,
+      prescribed_blocks: normalizeBlocksForSave(s.blocks) as unknown as NonNullable<Json>,
       logged_blocks: [] as unknown as NonNullable<Json>,
       planned_mech_stress: Number(planned.S_mech.toFixed(2)),
       planned_met_stress: Number(planned.S_met.toFixed(2)),
@@ -522,7 +523,7 @@ export async function updateScheduledWorkoutInSupabase(
   const { error } = await restTable("scheduled_workouts")
     .update({
       title: workout.name,
-      logged_blocks: workout.blocks as unknown as NonNullable<Json>,
+      logged_blocks: normalizeBlocksForSave(workout.blocks) as unknown as NonNullable<Json>,
       planned_mech_stress: finiteStress(planned.S_mech),
       planned_met_stress: finiteStress(planned.S_met),
       planned_neuro_stress: finiteStress(planned.S_neuro),

@@ -43,6 +43,7 @@ import {
   MESOCYCLE_BOUNDARY_NEXT,
   MESOCYCLE_BOUNDARY_PREV,
   SET_TEST_MODE_OPTIONS,
+  appendBlockItemSet,
   blockAllSets,
   blockDisplayName,
   blockItems,
@@ -59,6 +60,7 @@ import {
   inferImplementCountFromName,
   insertBlockItem,
   instantiateSavedBlock,
+  isListBlock,
   isRestBlock,
   isRestBlockItem,
   isSetRirManual,
@@ -67,14 +69,17 @@ import {
   newBlock,
   newRestBlock,
   newSubExercise,
+  normalizeBlockType,
   normalizeExercise,
   parseClockSeconds,
   removeBlockItem,
+  removeBlockItemSet,
   resizeBlockRounds,
   resolveAutoProjectedRir,
   resolveFinalSetRir,
   resolveSetTestMode,
   sampleSavedBlocks,
+  setBlockType,
   stepMesocycleBlock,
   syncDayAcrossWeeks,
   syncWeekSlotsAcrossWeeks,
@@ -133,14 +138,17 @@ function summarizeBlockShort(block: Block): string {
     target = `×${firstSet?.reps ?? 5}`;
   }
 
-  const timerTag =
-    block.roundInterval && block.roundInterval > 0 ? `@${sessionClock(block.roundInterval)}` : "";
   const displayName = blockDisplayName(block);
   const customTitle = block.title?.trim();
   const titlePrefix =
     customTitle && customTitle.toLowerCase() !== displayName.toLowerCase()
       ? `${customTitle} · `
       : "";
+  if (isListBlock(block)) {
+    return `${titlePrefix}${displayName} (${target})`;
+  }
+  const timerTag =
+    block.roundInterval && block.roundInterval > 0 ? `@${sessionClock(block.roundInterval)}` : "";
   return `${titlePrefix}${displayName} · ${roundCount}×${timerTag} (${target})`;
 }
 
@@ -1035,7 +1043,7 @@ export function ProgramBuilderWorkspace({
       }
       const standaloneBlock = createStandaloneBlockFromItem(
         extraction.extracted,
-        sourceBlock.roundInterval ?? null,
+        isListBlock(sourceBlock) ? null : (sourceBlock.roundInterval ?? null),
       );
 
       let nextDays = program.days.map((d) => ({ ...d, workout: cloneWorkout(d.workout) }));
@@ -1222,7 +1230,7 @@ export function ProgramBuilderWorkspace({
       }
       const standaloneBlock = createStandaloneBlockFromItem(
         extraction.extracted,
-        sourceBlock.roundInterval ?? null,
+        isListBlock(sourceBlock) ? null : (sourceBlock.roundInterval ?? null),
       );
       let nextDays = program.days.map((d) => ({ ...d, workout: cloneWorkout(d.workout) }));
       const sourceWasEmptied =
@@ -1716,110 +1724,135 @@ export function ProgramBuilderWorkspace({
 
                   <div className="coach-prog-block-controls-row">
                     <div className="coach-block-inline-control">
-                      <span className="coach-block-control-label">Rnds</span>
-                      <div className="coach-rounds-stepper">
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          enterKeyHint="done"
-                          autoComplete="off"
-                          min={1}
-                          max={20}
-                          aria-label={`Block ${bIdx + 1} rounds ${ctx.labelSuffix}`}
-                          data-testid={`${ctx.scopePrefix}-block-rounds-${entry.index}-${bIdx}`}
-                          className="coach-rounds-input tabular-nums"
-                          value={rounds}
-                          onChange={(e) => {
-                            const n = Number(e.target.value);
-                            if (Number.isFinite(n) && n >= 1) {
-                              updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
-                                resizeBlockRounds(b, n),
-                              );
-                            }
-                          }}
-                        />
-                        <div className="coach-rounds-arrows">
-                          <button
-                            type="button"
-                            className="coach-step-arrow-btn"
-                            aria-label={`Increase rounds for block ${bIdx + 1} ${ctx.labelSuffix}`}
-                            data-testid={`${ctx.scopePrefix}-block-rounds-up-${entry.index}-${bIdx}`}
-                            onClick={() =>
-                              updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
-                                resizeBlockRounds(b, rounds + 1),
-                              )
-                            }
-                          >
-                            <ChevronUp size={9} />
-                          </button>
-                          <button
-                            type="button"
-                            className="coach-step-arrow-btn"
-                            aria-label={`Decrease rounds for block ${bIdx + 1} ${ctx.labelSuffix}`}
-                            data-testid={`${ctx.scopePrefix}-block-rounds-down-${entry.index}-${bIdx}`}
-                            disabled={rounds <= 1}
-                            onClick={() =>
-                              updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
-                                resizeBlockRounds(b, rounds - 1),
-                              )
-                            }
-                          >
-                            <ChevronDown size={9} />
-                          </button>
-                        </div>
-                      </div>
+                      <select
+                        aria-label={`Block ${bIdx + 1} type ${ctx.labelSuffix}`}
+                        data-testid={`${ctx.scopePrefix}-block-type-${entry.index}-${bIdx}`}
+                        title="Circuit: shared rounds and optional round interval. List: sequential exercises without rounds or block interval."
+                        className="input h-6 px-1.5 py-0 text-[10px] font-medium w-auto"
+                        value={normalizeBlockType(block.blockType)}
+                        onChange={(e) => {
+                          const nextType = normalizeBlockType(e.target.value);
+                          updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                            setBlockType(b, nextType),
+                          );
+                        }}
+                      >
+                        <option value="circuit">Circuit</option>
+                        <option value="list">List</option>
+                      </select>
                     </div>
 
-                    <div className="coach-block-inline-control">
-                      <span className="coach-block-control-label">Int</span>
-                      <BlockIntervalInput
-                        valueSeconds={block.roundInterval}
-                        ariaLabel={`Block ${bIdx + 1} interval ${ctx.labelSuffix}`}
-                        testId={`${ctx.scopePrefix}-block-interval-${entry.index}-${bIdx}`}
-                        onCommit={(sec) =>
+                    {!isListBlock(block) && (
+                      <>
+                        <div className="coach-block-inline-control">
+                          <span className="coach-block-control-label">Rnds</span>
+                          <div className="coach-rounds-stepper">
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              enterKeyHint="done"
+                              autoComplete="off"
+                              min={1}
+                              max={20}
+                              aria-label={`Block ${bIdx + 1} rounds ${ctx.labelSuffix}`}
+                              data-testid={`${ctx.scopePrefix}-block-rounds-${entry.index}-${bIdx}`}
+                              className="coach-rounds-input tabular-nums"
+                              value={rounds}
+                              onChange={(e) => {
+                                const n = Number(e.target.value);
+                                if (Number.isFinite(n) && n >= 1) {
+                                  updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                    resizeBlockRounds(b, n),
+                                  );
+                                }
+                              }}
+                            />
+                            <div className="coach-rounds-arrows">
+                              <button
+                                type="button"
+                                className="coach-step-arrow-btn"
+                                aria-label={`Increase rounds for block ${bIdx + 1} ${ctx.labelSuffix}`}
+                                data-testid={`${ctx.scopePrefix}-block-rounds-up-${entry.index}-${bIdx}`}
+                                onClick={() =>
+                                  updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                    resizeBlockRounds(b, rounds + 1),
+                                  )
+                                }
+                              >
+                                <ChevronUp size={9} />
+                              </button>
+                              <button
+                                type="button"
+                                className="coach-step-arrow-btn"
+                                aria-label={`Decrease rounds for block ${bIdx + 1} ${ctx.labelSuffix}`}
+                                data-testid={`${ctx.scopePrefix}-block-rounds-down-${entry.index}-${bIdx}`}
+                                disabled={rounds <= 1}
+                                onClick={() =>
+                                  updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                    resizeBlockRounds(b, rounds - 1),
+                                  )
+                                }
+                              >
+                                <ChevronDown size={9} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="coach-block-inline-control">
+                          <span className="coach-block-control-label">Int</span>
+                          <BlockIntervalInput
+                            valueSeconds={block.roundInterval}
+                            ariaLabel={`Block ${bIdx + 1} interval ${ctx.labelSuffix}`}
+                            testId={`${ctx.scopePrefix}-block-interval-${entry.index}-${bIdx}`}
+                            onCommit={(sec) =>
+                              updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
+                                ...b,
+                                roundInterval: sec,
+                              }))
+                            }
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {!isListBlock(block) && (
+                      <button
+                        type="button"
+                        aria-pressed={timerEnabled}
+                        aria-label={`Toggle timer for block ${bIdx + 1} ${ctx.labelSuffix}`}
+                        data-testid={`${ctx.scopePrefix}-block-timer-toggle-${entry.index}-${bIdx}`}
+                        className={`coach-block-timer-toggle ${timerEnabled ? `is-${resolvedBlockTimer.mode}` : "is-off"}`}
+                        title={
+                          timerEnabled
+                            ? `Block timer: ${
+                                resolvedBlockTimer.mode === "work_rest"
+                                  ? "Work/Rest"
+                                  : resolvedBlockTimer.mode === "interval"
+                                    ? "Interval"
+                                    : "Off (manual)"
+                              }. Click to disable.`
+                            : "Block timer disabled. Click to enable."
+                        }
+                        onClick={() =>
                           updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
                             ...b,
-                            roundInterval: sec,
+                            timerEnabled: b.timerEnabled === false ? true : false,
                           }))
                         }
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      aria-pressed={timerEnabled}
-                      aria-label={`Toggle timer for block ${bIdx + 1} ${ctx.labelSuffix}`}
-                      data-testid={`${ctx.scopePrefix}-block-timer-toggle-${entry.index}-${bIdx}`}
-                      className={`coach-block-timer-toggle ${timerEnabled ? `is-${resolvedBlockTimer.mode}` : "is-off"}`}
-                      title={
-                        timerEnabled
-                          ? `Block timer: ${
-                              resolvedBlockTimer.mode === "work_rest"
-                                ? "Work/Rest"
-                                : resolvedBlockTimer.mode === "interval"
-                                  ? "Interval"
-                                  : "Off (manual)"
-                            }. Click to disable.`
-                          : "Block timer disabled. Click to enable."
-                      }
-                      onClick={() =>
-                        updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
-                          ...b,
-                          timerEnabled: b.timerEnabled === false ? true : false,
-                        }))
-                      }
-                    >
-                      <Timer size={10} />
-                      <span data-testid={`${ctx.scopePrefix}-block-timer-mode-${entry.index}-${bIdx}`}>
-                        {!timerEnabled
-                          ? "Timer: Off"
-                          : resolvedBlockTimer.mode === "work_rest"
-                            ? "Timer: W/R"
-                            : resolvedBlockTimer.mode === "interval"
-                              ? "Timer: Int"
-                              : "Timer: Off"}
-                      </span>
-                    </button>
+                      >
+                        <Timer size={10} />
+                        <span data-testid={`${ctx.scopePrefix}-block-timer-mode-${entry.index}-${bIdx}`}>
+                          {!timerEnabled
+                            ? "Timer: Off"
+                            : resolvedBlockTimer.mode === "work_rest"
+                              ? "Timer: W/R"
+                              : resolvedBlockTimer.mode === "interval"
+                                ? "Timer: Int"
+                                : "Timer: Off"}
+                        </span>
+                      </button>
+                    )}
 
                     <span
                       className="coach-block-duration tabular-nums"
@@ -1889,9 +1922,10 @@ export function ProgramBuilderWorkspace({
                     const hasWeightAttr = activeAttrs.includes("weight");
                     const hasRepsAttr = activeAttrs.includes("reps");
                     const blockHasClockOverride = Boolean(
-                      block.roundInterval !== undefined &&
-                      block.roundInterval !== null &&
-                      block.roundInterval > 0,
+                      !isListBlock(block) &&
+                        block.roundInterval !== undefined &&
+                        block.roundInterval !== null &&
+                        block.roundInterval > 0,
                     );
                     const colCountClass = `cols-${Math.min(7, Math.max(1, activeAttrs.length))}`;
                     const hideTestAndFinalRir =
@@ -2387,10 +2421,42 @@ export function ProgramBuilderWorkspace({
                                         </select>
                                       );
                                     })()}
+                                  {isListBlock(block) && (
+                                    <button
+                                      type="button"
+                                      className="coach-icon-btn h-5 w-5 shrink-0"
+                                      disabled={item.sets.length <= 1}
+                                      aria-label={`Remove ${item.exercise} set ${sIdx + 1} ${ctx.labelSuffix}`}
+                                      title={`Remove set ${sIdx + 1}`}
+                                      onClick={() =>
+                                        updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                          removeBlockItemSet(b, itemIdx, sIdx),
+                                        )
+                                      }
+                                    >
+                                      ×
+                                    </button>
+                                  )}
                                 </div>
                               );
                             })}
                           </div>
+                          {isListBlock(block) && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                className="coach-action-btn text-[10px] py-0.5 px-1.5"
+                                aria-label={`Add set to ${item.exercise} ${ctx.labelSuffix}`}
+                                onClick={() =>
+                                  updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                    appendBlockItemSet(b, itemIdx),
+                                  )
+                                }
+                              >
+                                + Set
+                              </button>
+                            </div>
+                          )}
                           {!hideTestAndFinalRir &&
                             item.sets.length > 0 &&
                             (() => {

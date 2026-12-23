@@ -845,8 +845,19 @@ input[type="number"].input {
   font-size: 16px;
 }
 @media (max-width: 768px) {
-  .input {
-    font-size: 16px;
+  .input,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+    scroll-margin-top: 96px;
+    scroll-margin-bottom: 96px;
+  }
+  html,
+  body,
+  [role="dialog"] {
+    scroll-padding-top: 96px;
+    scroll-padding-bottom: 96px;
   }
 }
 .input:focus {

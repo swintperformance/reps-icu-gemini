@@ -73,6 +73,21 @@ export function canSwitchRoleFor(role: AppRole | null | undefined): boolean {
   return role === 'both';
 }
 
+export function canAssignToAthlete(params: {
+  userId: string | null | undefined;
+  role: AppRole | null | undefined;
+  targetAthleteId: string | null | undefined;
+  athleteCoachId?: string | null | undefined;
+}): boolean {
+  const { userId, role, targetAthleteId, athleteCoachId } = params;
+  if (!userId || !targetAthleteId) return false;
+  if (targetAthleteId === userId) return true;
+  if (role === 'coach' || role === 'both') {
+    return !athleteCoachId || athleteCoachId === userId;
+  }
+  return false;
+}
+
 export function defaultViewRoleFor(
   role: AppRole | null | undefined,
   options?: { userId?: string | null; coachId?: string | null },

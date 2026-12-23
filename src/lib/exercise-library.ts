@@ -168,6 +168,7 @@ export type Exercise = {
   loadBasis: ExerciseLoadBasis;
   requiresWeight?: boolean;
   defaultLoadType?: string | null;
+  defaultTrackingMode?: string | null;
   defaultReps?: string | null;
   defaultRestSeconds?: number | null;
   implementCount: 1 | 2;

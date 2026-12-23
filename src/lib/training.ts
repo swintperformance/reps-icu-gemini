@@ -136,8 +136,10 @@ export type SubExercise = {
   attributes?: ExerciseAttributeKey[];
   sets: TrainingSet[];
 };
+export type BlockType = "circuit" | "list";
 export type Block = {
   id: string;
+  blockType?: BlockType;
   kind?: "work" | "rest";
   restSeconds?: number;
   title?: string;
@@ -730,6 +732,58 @@ export function syncWeekSlotsAcrossWeeks(
   }
   return next;
 }
+const LEGACY_LIST_STRIP_KEYS = [
+  "roundInterval",
+  "rounds",
+  "round_count",
+  "interval_seconds",
+  "interval",
+  "block_type",
+] as const;
+export function normalizeBlockType(raw: unknown): BlockType {
+  if (typeof raw !== "string") return "circuit";
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "list") return "list";
+  if (normalized === "circuit" || normalized === "superset") return "circuit";
+  return "circuit";
+}
+export function isListBlock(block: { blockType?: unknown; block_type?: unknown }): boolean {
+  return normalizeBlockType(block.blockType ?? block.block_type) === "list";
+}
+function stripLegacyKeysForList(rawObj: Record<string, unknown>): Block {
+  const cleaned: Record<string, unknown> = { ...rawObj };
+  for (const key of LEGACY_LIST_STRIP_KEYS) {
+    delete cleaned[key];
+  }
+  cleaned["blockType"] = "list";
+  return cleaned as unknown as Block;
+}
+export function setBlockType(block: Block, nextType: BlockType): Block {
+  const normalized = normalizeBlockType(nextType);
+  if (normalized === "list") {
+    return stripLegacyKeysForList(block as unknown as Record<string, unknown>);
+  }
+  const rawObj = { ...(block as unknown as Record<string, unknown>) };
+  delete rawObj["block_type"];
+  rawObj["blockType"] = "circuit";
+  return rawObj as unknown as Block;
+}
+export function normalizeBlockForRead(block: Block): Block {
+  const rawObj = { ...(block as unknown as Record<string, unknown>) };
+  const resolvedType = normalizeBlockType(rawObj["blockType"] ?? rawObj["block_type"]);
+  if (resolvedType === "list") {
+    return stripLegacyKeysForList(rawObj);
+  }
+  delete rawObj["block_type"];
+  rawObj["blockType"] = "circuit";
+  return rawObj as unknown as Block;
+}
+export function normalizeBlocksForRead(blocks: Block[]): Block[] {
+  return blocks.map(normalizeBlockForRead);
+}
+export function normalizeBlocksForSave(blocks: Block[]): Block[] {
+  return blocks.map((block) => normalizeBlockForRead(block));
+}
 export function isRestBlock(block: { kind?: string | undefined }): boolean {
   return block.kind === "rest";
 }
@@ -849,6 +903,7 @@ export function reorderBlockExercises(
     percent: primaryItem.percent,
     effort: primaryItem.effort,
     sets: structuredClone(primaryItem.sets),
+    ...(block.blockType !== undefined ? { blockType: normalizeBlockType(block.blockType) } : {}),
     ...(block.kind !== undefined ? { kind: block.kind } : {}),
     ...(block.restSeconds !== undefined ? { restSeconds: block.restSeconds } : {}),
     ...(block.title !== undefined ? { title: block.title } : {}),
@@ -928,6 +983,9 @@ function rebuildBlockFromItems(template: Block, items: BlockItem[]): Block | nul
     percent: primary.percent,
     effort: primary.effort,
     sets: structuredClone(primary.sets),
+    ...(template.blockType !== undefined
+      ? { blockType: normalizeBlockType(template.blockType) }
+      : {}),
     ...(template.kind !== undefined ? { kind: template.kind } : {}),
     ...(template.restSeconds !== undefined ? { restSeconds: template.restSeconds } : {}),
     ...(template.title !== undefined ? { title: template.title } : {}),
@@ -998,7 +1056,7 @@ export function createStandaloneBlockFromItem(
     exercise: item.exercise,
     percent: item.percent,
     effort: item.effort,
-    roundInterval: sourceRoundInterval,
+    ...(sourceRoundInterval !== null ? { roundInterval: sourceRoundInterval } : {}),
     sets: clonedSets,
     ...(item.effortMode !== undefined ? { effortMode: item.effortMode } : {}),
     ...(item.deSubType !== undefined ? { deSubType: item.deSubType } : {}),
@@ -1133,6 +1191,55 @@ export function resizeBlockRounds(block: Block, targetRounds: number): Block {
           ),
         }
       : {}),
+  };
+}
+export function appendBlockItemSet(block: Block, itemIndex: number): Block {
+  if (isRestBlock(block)) return block;
+  const cloneTrailing = (sets: TrainingSet[]): TrainingSet[] => {
+    const source = sets.at(-1) ?? {
+      reps: 8,
+      weight: null,
+      weightSource: null,
+      done: false,
+      interval: 60,
+      workSeconds: 0,
+    };
+    const cloned = structuredClone(source);
+    cloned.done = false;
+    delete cloned.testMode;
+    delete cloned.isTestSet;
+    delete cloned.actualRestSeconds;
+    delete cloned.pausedSeconds;
+    delete cloned.addedSeconds;
+    return [...sets, cloned];
+  };
+  if (itemIndex === 0) {
+    return { ...block, sets: cloneTrailing(block.sets) };
+  }
+  const subIdx = itemIndex - 1;
+  const target = block.subExercises?.[subIdx];
+  if (!target || isRestBlockItem(target)) return block;
+  return {
+    ...block,
+    subExercises: block.subExercises!.map((sub, idx) =>
+      idx === subIdx ? { ...sub, sets: cloneTrailing(sub.sets) } : sub,
+    ),
+  };
+}
+export function removeBlockItemSet(block: Block, itemIndex: number, setIndex: number): Block {
+  if (isRestBlock(block)) return block;
+  if (itemIndex === 0) {
+    if (block.sets.length <= 1) return block;
+    return { ...block, sets: block.sets.filter((_, idx) => idx !== setIndex) };
+  }
+  const subIdx = itemIndex - 1;
+  const target = block.subExercises?.[subIdx];
+  if (!target || isRestBlockItem(target) || target.sets.length <= 1) return block;
+  return {
+    ...block,
+    subExercises: block.subExercises!.map((sub, idx) =>
+      idx === subIdx ? { ...sub, sets: sub.sets.filter((_, sIdx) => sIdx !== setIndex) } : sub,
+    ),
   };
 }
 export function parseClockSeconds(raw: string): number | null {
@@ -1420,7 +1527,7 @@ export function createSavedBlockTemplate(
   tags?: string[],
 ): SavedBlock {
   const cleanName = name.trim() || block.title?.trim() || block.exercise;
-  const cloned = structuredClone(block);
+  const cloned = normalizeBlockForRead(structuredClone(block));
   const templateBlockId = `sb-block-${crypto.randomUUID().slice(0, 8)}`;
   cloned.id = templateBlockId;
   cloned.title = cleanName;
@@ -1548,11 +1655,13 @@ export type ExerciseInputMode = "weight-reps" | "time" | "reps";
 export function exerciseInputMode(item: {
   exercise: string;
   effort: string;
+  effortMode?: string | undefined;
   percent: number | null;
 }): ExerciseInputMode {
   if (
     item.percent === null &&
-    (/\b(mobility|time|stretch|hold|duration)\b/i.test(item.effort) ||
+    (item.effortMode === "MP" ||
+      /\b(mobility|time|stretch|hold|duration|movement\s*prep)\b/i.test(item.effort) ||
       /\b(stretch|windmill|plank|hold)\b/i.test(item.exercise))
   ) {
     return "time";
@@ -1624,6 +1733,39 @@ export function assignProgram(
       };
     })
     .sort((a, b) => (a.dayOffset ?? 0) - (b.dayOffset ?? 0));
+}
+export function assignSavedWorkout(
+  workout: Workout,
+  athlete: Athlete,
+  date: string,
+  deterministicId?: string,
+): Scheduled {
+  const clone = applyAthleteWeights(workout, athlete, true);
+  const isolatedBlocks = clone.blocks.map((block, bIdx) => ({
+    ...block,
+    id: deterministicId ? `${deterministicId}-blk-${bIdx}` : crypto.randomUUID(),
+    ...(block.subExercises
+      ? {
+          subExercises: block.subExercises.map((sub, sIdx) => ({
+            ...sub,
+            id: deterministicId
+              ? `${deterministicId}-blk-${bIdx}-sub-${sIdx}`
+              : crypto.randomUUID(),
+          })),
+        }
+      : {}),
+  }));
+  return {
+    ...clone,
+    id: deterministicId ?? crypto.randomUUID(),
+    athleteId: athlete.id,
+    date,
+    blocks: isolatedBlocks,
+    completed: false,
+    programId: "",
+    programName: "Saved workout",
+    prescribedBlocks: structuredClone(isolatedBlocks),
+  };
 }
 export function syncAthleteScheduledWeights(scheduled: Scheduled[], athlete: Athlete): Scheduled[] {
   return scheduled.map((session) => {

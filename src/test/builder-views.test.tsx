@@ -23,6 +23,7 @@ import {
   type Exercise,
   type Program,
   type SavedBlock,
+  type Scheduled,
 } from "@/lib/training";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -1618,6 +1619,68 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
       "aria-pressed",
       "false",
     );
+  });
+
+  it("unmounts Rounds, Interval, and block timer controls when switching a block to list while keeping per-exercise sets editable", () => {
+    function ListBlockHarness() {
+      const [prog, setProg] = useState<Program>(() => structuredClone(samplePrograms[0]!));
+      return (
+        <ProgramBuilderWorkspace
+          program={prog}
+          tab="week"
+          workouts={sampleWorkouts}
+          athletes={sampleAthletes}
+          exercises={sampleExercises}
+          savedBlocks={sampleSavedBlocks}
+          onSaveBlockTemplate={(sb) => sb}
+          onCreateExercise={() => sampleExercises[0]!}
+          onChangeProgram={setProg}
+          onEditWorkout={() => undefined}
+        />
+      );
+    }
+
+    const { unmount } = render(<ListBlockHarness />);
+    expect(screen.getByTestId("week-block-rounds-0-0")).toBeInTheDocument();
+    expect(screen.getByTestId("week-block-interval-0-0")).toBeInTheDocument();
+    expect(screen.getByTestId("week-block-timer-toggle-0-0")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("week-block-type-0-0"), { target: { value: "list" } });
+
+    expect(screen.queryByTestId("week-block-rounds-0-0")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("week-block-interval-0-0")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("week-block-timer-toggle-0-0")).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 rounds/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/N\/A interval/i)).not.toBeInTheDocument();
+
+    const firstExAddSet = screen.getAllByRole("button", { name: /Add set to /i })[0]!;
+    expect(firstExAddSet).toBeInTheDocument();
+    unmount();
+
+    const listWorkout: Scheduled = {
+      ...structuredClone(sampleWorkouts[0]!),
+      athleteId: sampleAthletes[0]!.id,
+      date: "2026-12-23",
+      completed: false,
+      blocks: [
+        {
+          ...structuredClone(sampleWorkouts[0]!.blocks[0]!),
+          blockType: "list",
+          roundInterval: null,
+        },
+      ],
+    };
+    render(
+      <SessionBlocks
+        workout={listWorkout}
+        athlete={sampleAthletes[0]}
+        steps={sessionSteps(listWorkout)}
+        activeStepIndex={0}
+        onChangeWorkout={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId("player-block-type-0")).toHaveTextContent("List");
+    expect(screen.queryByTestId("player-block-timer-mode-0")).not.toBeInTheDocument();
   });
 });
 

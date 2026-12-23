@@ -12,6 +12,7 @@ import {
 } from "./exercise-library";
 import {
   DEFAULT_BLOCK_LENGTH,
+  normalizeBlocksForRead,
   type Athlete,
   type Block,
   type OneRmAnomalyWarning,
@@ -40,6 +41,7 @@ export interface SupabaseExerciseRow {
   default_plyo_rating: number | string | null;
   requires_weight?: boolean | null;
   default_load_type?: string | null;
+  default_tracking_mode?: string | null;
   default_reps?: string | null;
   default_rest_seconds?: number | string | null;
   description?: string | null;
@@ -228,6 +230,7 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
       ? { requiresWeight: Boolean(row.requires_weight) }
       : {}),
     defaultLoadType: row.default_load_type ?? null,
+    defaultTrackingMode: row.default_tracking_mode ?? null,
     defaultReps: row.default_reps ?? null,
     defaultRestSeconds,
     implementCount,
@@ -307,11 +310,11 @@ export function mapProfileRowToAthlete(
 }
 
 export function safeParseBlocks(raw: unknown): Block[] {
-  if (Array.isArray(raw)) return structuredClone(raw) as Block[];
+  if (Array.isArray(raw)) return normalizeBlocksForRead(structuredClone(raw) as Block[]);
   if (typeof raw === "string") {
     try {
       const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as Block[]) : [];
+      return Array.isArray(parsed) ? normalizeBlocksForRead(parsed as Block[]) : [];
     } catch {
       return [];
     }

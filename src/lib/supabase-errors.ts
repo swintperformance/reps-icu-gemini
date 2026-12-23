@@ -62,7 +62,7 @@ export function friendlySupabaseError(action: string, rawError: unknown): string
     lower.includes('insufficient privilege') ||
     lower.includes('403')
   ) {
-    return `You don't have permission to ${cleanAction}. Contact your coach if you think this is a mistake.`;
+    return `You don't have permission to ${cleanAction}. Make sure you're signed in to the right account with access to this athlete.`;
   }
 
   if (

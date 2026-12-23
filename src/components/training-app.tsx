@@ -82,7 +82,9 @@ import {
   applyCompletedStepToWorkout,
   discardWorkoutSession,
   endWorkoutSession,
+  estimateWorkoutSeconds,
   firstIncompleteStepIndex,
+  formatProjectedDuration,
   resetWorkoutProgress,
   restoreSessionTimer,
   sessionSteps,
@@ -158,6 +160,7 @@ export function TrainingApp({ page }: { page: Page }) {
   const [assigning, setAssigning] = useState<{ program: Program; athleteId?: string } | null>(
     null,
   );
+  const [assigningWorkout, setAssigningWorkout] = useState<Workout | null>(null);
   const [exerciseEditor, setExerciseEditor] = useState<Exercise | "new" | null>(null);
   const [blockEditor, setBlockEditor] = useState<SavedBlock | "new" | null>(null);
   const [session, setSession] = useState<Scheduled | null>(null);
@@ -1270,13 +1273,22 @@ export function TrainingApp({ page }: { page: Page }) {
                         <h3>{w.name}</h3>
                         <p>
                           {w.blocks.length} blocks ·{" "}
-                          {w.blocks.reduce((s, b) => s + blockAllSets(b).length, 0)} sets
+                          {w.blocks.reduce((s, b) => s + blockAllSets(b).length, 0)} sets ·{" "}
+                          {formatProjectedDuration(estimateWorkoutSeconds(w))}
                         </p>
                         <div className="mt-4 text-[11px] text-muted-foreground leading-6">
                           {w.blocks.map((b) => blockDisplayName(b)).join(" / ")}
                         </div>
-                        <div className="program-bottom">
-                          <span>Workout template</span>
+                        <div className="program-bottom gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            data-testid={`assign-workout-${w.id}`}
+                            onClick={() => setAssigningWorkout(w)}
+                          >
+                            <Plus size={13} />
+                            Assign
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1519,12 +1531,16 @@ export function TrainingApp({ page }: { page: Page }) {
                         {!athleteView && calendarView === "month" && (
                           <option value="all">All athletes</option>
                         )}
-                        {t.athletes.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                            {a.sport === "Self-coached" ? " (me)" : ""}
-                          </option>
-                        ))}
+                        {t.athletes.map((a) => {
+                          const isSelf =
+                            auth.user?.id === a.id || a.sport === "Self-coached";
+                          return (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                              {isSelf ? " (Myself)" : ""}
+                            </option>
+                          );
+                        })}
                       </select>
                     )}
                     {!athleteView && (
@@ -1782,6 +1798,17 @@ export function TrainingApp({ page }: { page: Page }) {
             t.assign(p, a, date, dayMapping);
             setAssigning(null);
             showNotice(`${p.name} assigned to ${a.name}.`);
+          }}
+        />
+      )}
+      {assigningWorkout && (
+        <AssignWorkoutDialog
+          workout={assigningWorkout}
+          onClose={() => setAssigningWorkout(null)}
+          onSave={(w, a, date) => {
+            t.assignWorkout(w, a, date);
+            setAssigningWorkout(null);
+            showNotice(`${w.name} assigned to ${a.name}. Library template kept reusable.`);
           }}
         />
       )}
@@ -2590,13 +2617,19 @@ export function AssignDialog({
   onSave: (p: Program, a: Athlete, date: string, dayMapping?: Record<number, number>) => void;
 }) {
   const t = useTraining();
+  const auth = useAuth();
+  const orderedAthletes = [...t.athletes].sort((a, b) => {
+    const aSelf = auth.user?.id === a.id || a.sport === "Self-coached" ? 0 : 1;
+    const bSelf = auth.user?.id === b.id || b.sport === "Self-coached" ? 0 : 1;
+    return aSelf - bSelf;
+  });
   const [programId, setProgramId] = useState(value.id);
-  const [athleteId, setAthleteId] = useState(defaultAthleteId ?? t.athletes[0]?.id ?? "");
+  const [athleteId, setAthleteId] = useState(defaultAthleteId ?? orderedAthletes[0]?.id ?? "");
   const [date, setDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [showDayMapping, setShowDayMapping] = useState(false);
   const [dayMapping, setDayMapping] = useState<Record<number, number>>({});
   const program = t.programs.find((p) => p.id === programId) ?? value;
-  const athlete = t.athletes.find((a) => a.id === athleteId) ?? t.athletes[0];
+  const athlete = orderedAthletes.find((a) => a.id === athleteId) ?? orderedAthletes[0];
   const activeDaySlots = program
     ? Array.from(new Set(program.days.map((d) => ((d.day % 7) + 7) % 7))).sort((a, b) => a - b)
     : [];
@@ -2630,7 +2663,7 @@ export function AssignDialog({
   return (
     <Modal
       title="Assign a program"
-      description="Clone this program onto an athlete’s calendar with individualized working weights."
+      description="Clone this program onto your own or an athlete’s calendar with individualized working weights."
       onClose={onClose}
     >
       <form
@@ -2659,15 +2692,18 @@ export function AssignDialog({
         <Field label="Athlete">
           <select
             className="input"
+            aria-label="Assign to athlete"
             value={athleteId}
             onChange={(e) => setAthleteId(e.target.value)}
           >
-            {t.athletes.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-                {a.sport === "Self-coached" ? " (my training)" : ""}
-              </option>
-            ))}
+            {orderedAthletes.map((a) => {
+              const isSelf = auth.user?.id === a.id || a.sport === "Self-coached";
+              return (
+                <option key={a.id} value={a.id}>
+                  {isSelf ? `Myself (${a.name})` : a.name}
+                </option>
+              );
+            })}
           </select>
         </Field>
         <Field label="Start date">
@@ -2736,6 +2772,85 @@ export function AssignDialog({
           <Button type="submit">
             <CalendarDays />
             Assign program
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+export function AssignWorkoutDialog({
+  workout,
+  defaultAthleteId,
+  onClose,
+  onSave,
+}: {
+  workout: Workout;
+  defaultAthleteId?: string;
+  onClose: () => void;
+  onSave: (w: Workout, a: Athlete, date: string) => void;
+}) {
+  const t = useTraining();
+  const auth = useAuth();
+  const orderedAthletes = [...t.athletes].sort((a, b) => {
+    const aSelf = auth.user?.id === a.id || a.sport === "Self-coached" ? 0 : 1;
+    const bSelf = auth.user?.id === b.id || b.sport === "Self-coached" ? 0 : 1;
+    return aSelf - bSelf;
+  });
+  const [athleteId, setAthleteId] = useState(defaultAthleteId ?? orderedAthletes[0]?.id ?? "");
+  const [date, setDate] = useState(format(new Date(), "yyyy-MM-dd"));
+  const athlete = orderedAthletes.find((a) => a.id === athleteId) ?? orderedAthletes[0];
+
+  return (
+    <Modal
+      title="Assign saved workout"
+      description="Create an independent scheduled copy on your own or an athlete’s calendar. The saved workout stays reusable in your library."
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (athlete) onSave(workout, athlete, date);
+        }}
+      >
+        <Field label="Saved workout">
+          <input className="input" readOnly value={workout.name} />
+        </Field>
+        <Field label="Assign to">
+          <select
+            className="input"
+            aria-label="Assign workout to athlete"
+            value={athleteId}
+            onChange={(e) => setAthleteId(e.target.value)}
+          >
+            {orderedAthletes.map((a) => {
+              const isSelf = auth.user?.id === a.id || a.sport === "Self-coached";
+              return (
+                <option key={a.id} value={a.id}>
+                  {isSelf ? `Myself (${a.name})` : a.name}
+                </option>
+              );
+            })}
+          </select>
+        </Field>
+        <Field label="Scheduled date">
+          <input
+            className="input"
+            type="date"
+            required
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
+        </Field>
+        <p className="text-xs text-muted-foreground mt-4 tabular-nums">
+          {workout.blocks.length} blocks · {formatProjectedDuration(estimateWorkoutSeconds(workout))} · Copy-on-assign (library template unchanged)
+        </p>
+        <div className="form-actions">
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit">
+            <CalendarDays />
+            Assign workout
           </Button>
         </div>
       </form>

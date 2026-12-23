@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import {
   DEFAULT_MP_REST_SECONDS,
   DEFAULT_MP_WORK_SECONDS,
+  estimateBlockSeconds,
   estimateWorkoutSeconds,
   formatProjectedDuration,
   normalizeWorkRestInterval,
@@ -42,6 +43,7 @@ import {
   EXERCISE_CATEGORIES,
   EXERCISE_LOAD_BASIS_OPTIONS,
   SET_TEST_MODE_OPTIONS,
+  appendBlockItemSet,
   applyAthleteWeights,
   blockItems,
   blockWorkItems,
@@ -55,6 +57,7 @@ import {
   exerciseRequiresWeight,
   findExerciseInLibrary,
   instantiateSavedBlock,
+  isListBlock,
   isRestBlock,
   isRestBlockItem,
   isSetRirManual,
@@ -63,9 +66,12 @@ import {
   moveWorkoutBlock,
   newBlock,
   newSubExercise,
+  normalizeBlockType,
   normalizeExercise,
+  removeBlockItemSet,
   reorderBlockExercises,
   reorderBlocks,
+  setBlockType,
   resolveAutoProjectedRir,
   resolveEffectiveDefaultAttributes,
   resolveSetTestMode,
@@ -144,6 +150,7 @@ function buildEffortFromItem(
 
 function formatBlockSummary(saved: SavedBlock): string {
   const b = saved.block;
+  if (isListBlock(b)) return "List";
   const rounds = Math.max(1, b.sets.length);
   const interval =
     b.roundInterval && b.roundInterval > 0 ? sessionClock(b.roundInterval) : "Per-set";
@@ -1136,6 +1143,7 @@ function ExerciseCardRow({
   hasBlockInterval,
   blockRoundInterval,
   isCircuit,
+  isList,
   exercises,
   previewAthlete,
   dragState,
@@ -1146,6 +1154,8 @@ function ExerciseCardRow({
   onUpdateItem,
   onRemoveItem,
   onRemoveRound,
+  onAddSet,
+  onRemoveSet,
   onCreateExercise,
   onEditExercise,
   coachExerciseDefaults,
@@ -1157,6 +1167,7 @@ function ExerciseCardRow({
   hasBlockInterval: boolean;
   blockRoundInterval: number | null | undefined;
   isCircuit: boolean;
+  isList: boolean;
   exercises: Exercise[];
   previewAthlete: Athlete | undefined;
   dragState: DragPayload | null;
@@ -1181,6 +1192,8 @@ function ExerciseCardRow({
   }) => void;
   onRemoveItem: () => void;
   onRemoveRound: (roundIdx: number) => void;
+  onAddSet?: (() => void) | undefined;
+  onRemoveSet?: ((setIdx: number) => void) | undefined;
   onCreateExercise?: ((input: string | CreateCustomExerciseInput) => Exercise) | undefined;
   onEditExercise?: ((exerciseName: string) => void) | undefined;
   coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]> | undefined;
@@ -2104,15 +2117,22 @@ function ExerciseCardRow({
                     </select>
                   );
                 })()}
-                {itemIndex === 0 && (
+                {(isList || itemIndex === 0) && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
                     className="h-7 w-7"
                     disabled={item.sets.length <= 1}
-                    title={`Remove round ${setIdx + 1}`}
-                    onClick={() => onRemoveRound(setIdx)}
+                    title={isList ? `Remove set ${setIdx + 1}` : `Remove round ${setIdx + 1}`}
+                    aria-label={
+                      isList
+                        ? `Remove ${item.exercise} set ${setIdx + 1}`
+                        : `Remove round ${setIdx + 1}`
+                    }
+                    onClick={() =>
+                      isList && onRemoveSet ? onRemoveSet(setIdx) : onRemoveRound(setIdx)
+                    }
                   >
                     <X size={12} />
                   </Button>
@@ -2121,6 +2141,21 @@ function ExerciseCardRow({
             </div>
           );
         })}
+        {isList && onAddSet && (
+          <div className="px-2 pt-1.5 pb-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[11px]"
+              aria-label={`Add set to ${item.exercise}`}
+              onClick={onAddSet}
+            >
+              <Plus size={12} />
+              Add set
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -2289,9 +2324,14 @@ function StructuredBlockCard({
 
   const items = blockItems(block);
   const subs = block.subExercises ?? [];
+  const blockType = normalizeBlockType(block.blockType);
+  const isList = isListBlock(block);
   const hasBlockInterval =
-    block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0;
-  const isCircuit = subs.filter((s) => s.kind !== "rest").length > 0;
+    !isList &&
+    block.roundInterval !== undefined &&
+    block.roundInterval !== null &&
+    block.roundInterval > 0;
+  const isCircuit = !isList && subs.filter((s) => s.kind !== "rest").length > 0;
   const roundCount = Math.max(1, block.sets.length);
 
   const updateItemAtIndex = (
@@ -2509,13 +2549,36 @@ function StructuredBlockCard({
             placeholder={`TIER ${index + 1} ${workoutCategory.toUpperCase()} BLOCK`}
             onChange={(e) => onChange({ ...block, title: e.target.value })}
           />
+          <select
+            aria-label={`Block ${index + 1} type`}
+            data-testid={`builder-block-type-${index}`}
+            title="Circuit: shared rounds and optional round interval. List: sequential exercises without rounds or block interval."
+            className="input h-7 px-2 text-[11px] font-medium shrink-0 w-auto"
+            value={blockType}
+            onChange={(e) => {
+              const nextType = normalizeBlockType(e.target.value);
+              onChange(setBlockType(block, nextType));
+            }}
+          >
+            <option value="circuit">Circuit</option>
+            <option value="list">List</option>
+          </select>
           <span className="builder-block-cadence-badge tabular-nums">
-            {roundCount}×
-            {hasBlockInterval && block.roundInterval
-              ? sessionClock(block.roundInterval)
-              : "Per-set"}
+            {isList
+              ? "List"
+              : `${roundCount}×${hasBlockInterval && block.roundInterval ? sessionClock(block.roundInterval) : "Per-set"}`}
           </span>
-          {(() => {
+          <span
+            className="builder-block-duration-badge inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground tabular-nums shrink-0"
+            data-testid={`builder-block-duration-${index}`}
+            aria-label={`Block ${index + 1} estimated duration ${sessionClock(estimateBlockSeconds(block, { isLastBlock: index === totalBlocks - 1 }))}`}
+          >
+            <Clock size={11} aria-hidden="true" />
+            {sessionClock(
+              estimateBlockSeconds(block, { isLastBlock: index === totalBlocks - 1 }),
+            )}
+          </span>
+          {!isList && (() => {
             const resolved = resolveBlockTimer(block);
             const timerEnabled = block.timerEnabled !== false;
             return (
@@ -2653,62 +2716,66 @@ function StructuredBlockCard({
       )}
 
       <div className="builder-block-timing-strip">
-        <label className="builder-compact-field">
-          <span>Rounds</span>
-          <input
-            type="number"
-            inputMode="numeric"
-            enterKeyHint="done"
-            autoComplete="off"
-            min="1"
-            max="20"
-            aria-label={`Block ${index + 1} rounds`}
-            className="input h-8 w-20 text-[11px] tabular-nums"
-            value={roundCount}
-            onChange={(e) => setRoundCount(Number(e.target.value) || 1)}
-          />
-        </label>
-
-        <label className="builder-compact-field">
-          <span>Shared block timer (sec)</span>
-          <div className="flex items-center gap-1.5">
+        {!isList && (
+          <label className="builder-compact-field">
+            <span>Rounds</span>
             <input
               type="number"
               inputMode="numeric"
               enterKeyHint="done"
               autoComplete="off"
-              min="0"
-              step="5"
-              aria-label={`Block ${index + 1} round interval`}
-              placeholder="Per-set"
-              className="input h-8 w-24 text-[11px] tabular-nums"
-              value={block.roundInterval ?? ""}
-              onChange={(e) => {
-                const raw = e.target.value === "" ? null : Math.max(0, Number(e.target.value));
-                onChange({ ...block, roundInterval: raw && raw > 0 ? raw : null });
-              }}
+              min="1"
+              max="20"
+              aria-label={`Block ${index + 1} rounds`}
+              className="input h-8 w-20 text-[11px] tabular-nums"
+              value={roundCount}
+              onChange={(e) => setRoundCount(Number(e.target.value) || 1)}
             />
-            <div className="flex items-center gap-1">
-              {[40, 180, 240].map((preset) => (
+          </label>
+        )}
+
+        {!isList && (
+          <label className="builder-compact-field">
+            <span>Shared block timer (sec)</span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                inputMode="numeric"
+                enterKeyHint="done"
+                autoComplete="off"
+                min="0"
+                step="5"
+                aria-label={`Block ${index + 1} round interval`}
+                placeholder="Per-set"
+                className="input h-8 w-24 text-[11px] tabular-nums"
+                value={block.roundInterval ?? ""}
+                onChange={(e) => {
+                  const raw = e.target.value === "" ? null : Math.max(0, Number(e.target.value));
+                  onChange({ ...block, roundInterval: raw && raw > 0 ? raw : null });
+                }}
+              />
+              <div className="flex items-center gap-1">
+                {[40, 180, 240].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`builder-preset-btn tabular-nums ${block.roundInterval === preset ? "active" : ""}`}
+                    onClick={() => onChange({ ...block, roundInterval: preset })}
+                  >
+                    {sessionClock(preset)}
+                  </button>
+                ))}
                 <button
-                  key={preset}
                   type="button"
-                  className={`builder-preset-btn tabular-nums ${block.roundInterval === preset ? "active" : ""}`}
-                  onClick={() => onChange({ ...block, roundInterval: preset })}
+                  className={`builder-preset-btn ${!hasBlockInterval ? "active" : ""}`}
+                  onClick={() => onChange({ ...block, roundInterval: null })}
                 >
-                  {sessionClock(preset)}
+                  Per-set
                 </button>
-              ))}
-              <button
-                type="button"
-                className={`builder-preset-btn ${!hasBlockInterval ? "active" : ""}`}
-                onClick={() => onChange({ ...block, roundInterval: null })}
-              >
-                Per-set
-              </button>
+              </div>
             </div>
-          </div>
-        </label>
+          </label>
+        )}
 
         <label className="builder-compact-field">
           <span>Rest after block (sec)</span>
@@ -2858,6 +2925,7 @@ function StructuredBlockCard({
               hasBlockInterval={hasBlockInterval}
               blockRoundInterval={block.roundInterval}
               isCircuit={isCircuit}
+              isList={isList}
               exercises={exercises}
               previewAthlete={previewAthlete}
               dragState={dragState}
@@ -2876,6 +2944,12 @@ function StructuredBlockCard({
               onUpdateItem={(patch) => updateItemAtIndex(itemIdx, patch)}
               onRemoveItem={() => removeItemAtIndex(itemIdx)}
               onRemoveRound={removeRound}
+              onAddSet={isList ? () => onChange(appendBlockItemSet(block, itemIdx)) : undefined}
+              onRemoveSet={
+                isList
+                  ? (setIdx) => onChange(removeBlockItemSet(block, itemIdx, setIdx))
+                  : undefined
+              }
               onCreateExercise={onCreateExercise}
               onEditExercise={onEditExercise}
               coachExerciseDefaults={coachExerciseDefaults}
@@ -2903,15 +2977,17 @@ function StructuredBlockCard({
             <Plus size={13} />
             Block
           </Button>
-          <Button
-            variant="ghost"
-            type="button"
-            size="sm"
-            onClick={() => setRoundCount(roundCount + 1)}
-          >
-            <Plus size={13} />
-            Add {isCircuit || hasBlockInterval ? "round" : "set"}
-          </Button>
+          {!isList && (
+            <Button
+              variant="ghost"
+              type="button"
+              size="sm"
+              onClick={() => setRoundCount(roundCount + 1)}
+            >
+              <Plus size={13} />
+              Add {isCircuit || hasBlockInterval ? "round" : "set"}
+            </Button>
+          )}
         </div>
       </div>
     </section>
@@ -3302,6 +3378,14 @@ export function WorkoutBuilderPanel({
           <span className="inline-flex items-center gap-1.5 text-xs font-bold">
             <Layers size={14} />
             Structured Block Builder
+          </span>
+          <span
+            className="inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground tabular-nums"
+            data-testid="builder-workout-duration"
+            aria-label={`Workout estimated duration ${formatProjectedDuration(estimateWorkoutSeconds(effectiveWorkout))}`}
+          >
+            <Clock size={12} aria-hidden="true" />
+            {formatProjectedDuration(estimateWorkoutSeconds(effectiveWorkout))}
           </span>
           <label className="text-builder-cadence">
             <span>Cadence</span>
