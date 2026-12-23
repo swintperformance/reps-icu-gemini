@@ -75,6 +75,8 @@ import {
   resolveAutoProjectedRir,
   resolveEffectiveDefaultAttributes,
   resolveSetTestMode,
+  resolveSideLabels,
+  resolveSideMode,
   sampleSavedBlocks,
   workingWeight,
   type Athlete,
@@ -88,6 +90,9 @@ import {
   type Exercise,
   type ExerciseAttributeKey,
   type ExerciseCategory,
+  type PerSideWorkSec,
+  type SideLabels,
+  type SideMode,
   type ExerciseLoadBasis,
   type MoveExerciseTarget,
   type Program,
@@ -1188,6 +1193,9 @@ function ExerciseCardRow({
     implementCount?: 1 | 2;
     plyoRating?: number | undefined;
     attributes?: ExerciseAttributeKey[] | undefined;
+    side_mode?: SideMode | undefined;
+    side_labels?: SideLabels | undefined;
+    per_side_work_sec?: PerSideWorkSec | undefined;
     sets?: TrainingSet[];
   }) => void;
   onRemoveItem: () => void;
@@ -1677,6 +1685,117 @@ function ExerciseCardRow({
             </label>
           </>
         )}
+
+        {(isMpIntervalOnly ||
+          isWorkRestTime ||
+          loadKind === "time" ||
+          (item.side_mode !== undefined && item.side_mode !== "none")) && (() => {
+          const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
+            isIntervalTracking: isMpIntervalOnly || isWorkRestTime || loadKind === "time",
+            isUnilateralFallback: resolvedMeta.isUnilateral,
+          });
+          const activeLabels = resolveSideLabels(item);
+          const perSide = item.per_side_work_sec ?? [null, null];
+          return (
+            <div
+              className="flex flex-wrap items-center gap-1.5 col-span-full"
+              data-testid={`side-mode-control-${blockIndex}-${itemIndex}`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mr-0.5">
+                Sides
+              </span>
+              {(
+                [
+                  ["none", "Single"],
+                  ["per_side", "R+L (2×)"],
+                  ["alternating_split", "Split"],
+                ] as const
+              ).map(([modeVal, modeLabel]) => {
+                const isSelected = activeSideMode === modeVal;
+                return (
+                  <button
+                    key={modeVal}
+                    type="button"
+                    aria-pressed={isSelected}
+                    data-testid={`side-mode-${blockIndex}-${itemIndex}-${modeVal}`}
+                    className={`rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                      isSelected
+                        ? "border-primary bg-primary/15 text-foreground"
+                        : "border-border bg-background/40 text-muted-foreground hover:text-foreground"
+                    }`}
+                    onClick={() => {
+                      if (modeVal === "alternating_split") {
+                        onUpdateItem({
+                          side_mode: modeVal,
+                          side_labels: activeLabels,
+                        });
+                      } else if (modeVal === "per_side") {
+                        onUpdateItem({
+                          side_mode: modeVal,
+                          side_labels: activeLabels,
+                          per_side_work_sec: undefined,
+                        });
+                      } else {
+                        onUpdateItem({
+                          side_mode: "none",
+                          per_side_work_sec: undefined,
+                        });
+                      }
+                    }}
+                  >
+                    {modeLabel}
+                  </button>
+                );
+              })}
+              {activeSideMode === "per_side" && (
+                <span className="text-[10px] text-muted-foreground ml-1">
+                  {activeLabels[0]} · {activeLabels[1]}
+                </span>
+              )}
+              {activeSideMode === "alternating_split" && (
+                <div className="flex flex-wrap items-center gap-1.5 w-full mt-1">
+                  {([0, 1] as const).map((sideIdx) => (
+                    <div key={sideIdx} className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        aria-label={`${item.exercise} side ${sideIdx + 1} label`}
+                        data-testid={`side-label-${blockIndex}-${itemIndex}-${sideIdx}`}
+                        className="input h-7 text-[11px] w-32"
+                        value={activeLabels[sideIdx]}
+                        onChange={(e) => {
+                          const nextLabels: SideLabels = [activeLabels[0], activeLabels[1]];
+                          nextLabels[sideIdx] = e.target.value;
+                          onUpdateItem({ side_labels: nextLabels });
+                        }}
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        step="5"
+                        aria-label={`${item.exercise} side ${sideIdx + 1} work seconds`}
+                        data-testid={`side-work-${blockIndex}-${itemIndex}-${sideIdx}`}
+                        placeholder={`${item.sets[0]?.workSeconds || 0}s`}
+                        className="input h-7 text-[11px] w-16 tabular-nums"
+                        value={perSide[sideIdx] ?? ""}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          const parsed = raw === "" ? null : Number(raw);
+                          const safe =
+                            parsed === null || !Number.isFinite(parsed) || parsed <= 0
+                              ? null
+                              : Math.round(parsed);
+                          const nextPerSide: PerSideWorkSec = [perSide[0], perSide[1]];
+                          nextPerSide[sideIdx] = safe;
+                          onUpdateItem({ per_side_work_sec: nextPerSide });
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       <div className="sets-scroll">
@@ -2346,6 +2465,9 @@ function StructuredBlockCard({
       mTier?: number;
       isUnilateral?: boolean;
       plyoRating?: number | undefined;
+      side_mode?: SideMode | undefined;
+      side_labels?: SideLabels | undefined;
+      per_side_work_sec?: PerSideWorkSec | undefined;
       sets?: TrainingSet[];
     },
   ) => {
@@ -2368,6 +2490,18 @@ function StructuredBlockCard({
       if ("plyoRating" in patch) {
         if (patch.plyoRating !== undefined) next.plyoRating = patch.plyoRating;
         else delete next.plyoRating;
+      }
+      if ("side_mode" in patch) {
+        if (patch.side_mode !== undefined) next.side_mode = patch.side_mode;
+        else delete next.side_mode;
+      }
+      if ("side_labels" in patch) {
+        if (patch.side_labels !== undefined) next.side_labels = patch.side_labels;
+        else delete next.side_labels;
+      }
+      if ("per_side_work_sec" in patch) {
+        if (patch.per_side_work_sec !== undefined) next.per_side_work_sec = patch.per_side_work_sec;
+        else delete next.per_side_work_sec;
       }
       onChange(next);
       return;
@@ -2393,6 +2527,18 @@ function StructuredBlockCard({
       if ("plyoRating" in patch) {
         if (patch.plyoRating !== undefined) updated.plyoRating = patch.plyoRating;
         else delete updated.plyoRating;
+      }
+      if ("side_mode" in patch) {
+        if (patch.side_mode !== undefined) updated.side_mode = patch.side_mode;
+        else delete updated.side_mode;
+      }
+      if ("side_labels" in patch) {
+        if (patch.side_labels !== undefined) updated.side_labels = patch.side_labels;
+        else delete updated.side_labels;
+      }
+      if ("per_side_work_sec" in patch) {
+        if (patch.per_side_work_sec !== undefined) updated.per_side_work_sec = patch.per_side_work_sec;
+        else delete updated.per_side_work_sec;
       }
       return updated;
     });

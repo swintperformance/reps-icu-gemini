@@ -25,6 +25,8 @@ import {
   isRestBlock,
   isSetRirManual,
   resolveExerciseFStruct,
+  resolveSideMode,
+  resolveSideWorkSeconds,
   type Athlete,
   type Exercise,
   type Scheduled,
@@ -268,11 +270,30 @@ export function calculateWorkload(
 
         const resolvedPlyo = item.plyoRating ?? saved?.plyoRating ?? inferred.defaultPlyoRating;
         const rawIntervalSec = Math.max(0, set.intervalSec ?? set.interval ?? 0);
+        const sideMode = resolveSideMode(item, set, {
+          isIntervalTracking: isPrep || set.workSeconds > 0 || rawIntervalSec > 0,
+          isUnilateralFallback: isUnilateral,
+        });
+        const explicitSideMode = set.side_mode ?? item.side_mode;
+        const applySideWork =
+          explicitSideMode === "per_side" || explicitSideMode === "alternating_split";
+        const sideWorkTotal = applySideWork
+          ? resolveSideWorkSeconds(
+              set.workIntervalSec ?? set.workSeconds ?? 0,
+              sideMode,
+              set.per_side_work_sec ?? item.per_side_work_sec ?? null,
+            ).reduce((sum, s) => sum + s, 0)
+          : set.workSeconds;
+        const effectiveWorkSeconds = sideWorkTotal > 0 ? sideWorkTotal : set.workSeconds;
+        const effectiveIntervalSec =
+          applySideWork && effectiveWorkSeconds === 0 && rawIntervalSec > 0
+            ? rawIntervalSec * 2
+            : rawIntervalSec;
         const durationMinutes =
-          set.workSeconds > 0
-            ? set.workSeconds / 60
-            : isPrep && rawIntervalSec > 0
-              ? rawIntervalSec / 60
+          effectiveWorkSeconds > 0
+            ? effectiveWorkSeconds / 60
+            : isPrep && effectiveIntervalSec > 0
+              ? effectiveIntervalSec / 60
               : Math.max(0.25, set.reps * 0.05);
 
         const baseInput: SetLoadInput = {
@@ -300,7 +321,7 @@ export function calculateWorkload(
           athleteBodyweight: athlete.bodyweight,
           rirEnd: resolvedRir,
           restMinutes: Math.max(0, metRestSeconds) / 60,
-          workSeconds: set.workSeconds,
+          workSeconds: effectiveWorkSeconds,
           ...(deSubType ? { deSubType } : {}),
           ...(resolvedPlyo ? { plyoRating: resolvedPlyo } : {}),
         };

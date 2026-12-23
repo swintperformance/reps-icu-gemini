@@ -117,7 +117,13 @@ export type TrainingSet = {
   actualRestSeconds?: number;
   pausedSeconds?: number;
   addedSeconds?: number;
+  side_mode?: SideMode;
+  side_labels?: SideLabels;
+  per_side_work_sec?: PerSideWorkSec;
 };
+export type SideMode = "none" | "per_side" | "alternating_split";
+export type SideLabels = [string, string];
+export type PerSideWorkSec = [number | null, number | null];
 export type SubExercise = {
   id: string;
   kind?: "exercise" | "rest";
@@ -134,6 +140,9 @@ export type SubExercise = {
   implementCount?: 1 | 2;
   plyoRating?: number;
   attributes?: ExerciseAttributeKey[];
+  side_mode?: SideMode;
+  side_labels?: SideLabels;
+  per_side_work_sec?: PerSideWorkSec;
   sets: TrainingSet[];
 };
 export type BlockType = "circuit" | "list";
@@ -156,6 +165,9 @@ export type Block = {
   implementCount?: 1 | 2;
   plyoRating?: number;
   attributes?: ExerciseAttributeKey[];
+  side_mode?: SideMode;
+  side_labels?: SideLabels;
+  per_side_work_sec?: PerSideWorkSec;
   roundInterval?: number | null;
   restAfterSeconds?: number | null;
   timerEnabled?: boolean;
@@ -177,6 +189,9 @@ export type BlockItem = {
   implementCount?: 1 | 2;
   plyoRating?: number;
   attributes?: ExerciseAttributeKey[];
+  side_mode?: SideMode;
+  side_labels?: SideLabels;
+  per_side_work_sec?: PerSideWorkSec;
   sets: TrainingSet[];
   isPrimary: boolean;
   subIndex: number | null;
@@ -810,11 +825,91 @@ export function blockItems(block: Block): BlockItem[] {
     ...(block.implementCount !== undefined ? { implementCount: block.implementCount } : {}),
     ...(block.plyoRating !== undefined ? { plyoRating: block.plyoRating } : {}),
     ...(block.attributes !== undefined ? { attributes: [...block.attributes] } : {}),
+    ...(block.side_mode !== undefined ? { side_mode: block.side_mode } : {}),
+    ...(block.side_labels !== undefined
+      ? { side_labels: [block.side_labels[0], block.side_labels[1]] as SideLabels }
+      : {}),
+    ...(block.per_side_work_sec !== undefined
+      ? {
+          per_side_work_sec: [
+            block.per_side_work_sec[0],
+            block.per_side_work_sec[1],
+          ] as PerSideWorkSec,
+        }
+      : {}),
   };
   return [
     primary,
     ...(block.subExercises ?? []).map((sub, subIndex) => ({ ...sub, isPrimary: false, subIndex })),
   ];
+}
+export function normalizeSideMode(raw: unknown): SideMode {
+  if (raw === "per_side" || raw === "alternating_split" || raw === "none") return raw;
+  return "none";
+}
+export function defaultSideLabels(exerciseName: string): SideLabels {
+  if (/bird\s*dog|dead\s*bug|contralateral|opposite|cross[- ]?body/i.test(exerciseName)) {
+    return ["R Arm / L Leg", "L Arm / R Leg"];
+  }
+  return ["R", "L"];
+}
+export function resolveSideMode(
+  item: Pick<BlockItem, "side_mode" | "isUnilateral" | "effortMode" | "attributes">,
+  set?: Pick<TrainingSet, "side_mode" | "workSeconds" | "workIntervalSec" | "restIntervalSec" | "interval" | "intervalSec"> | null,
+  options?: { isIntervalTracking?: boolean; isUnilateralFallback?: boolean },
+): SideMode {
+  const explicit = set?.side_mode ?? item.side_mode;
+  if (explicit === "none" || explicit === "per_side" || explicit === "alternating_split") {
+    return explicit;
+  }
+  const hasInterval =
+    options?.isIntervalTracking ??
+    Boolean(
+      item.effortMode === "MP" ||
+        item.attributes?.includes("interval") ||
+        (set &&
+          ((set.restIntervalSec ?? 0) > 0 ||
+            (set.intervalSec ?? set.interval ?? 0) > 0 ||
+            (set.workIntervalSec ?? set.workSeconds ?? 0) > 0)),
+    );
+  const unilateral = Boolean(item.isUnilateral ?? options?.isUnilateralFallback);
+  if (hasInterval && unilateral) {
+    return "per_side";
+  }
+  return "none";
+}
+export function resolveSideLabels(
+  item: Pick<BlockItem, "exercise" | "side_labels">,
+  set?: Pick<TrainingSet, "side_labels"> | null,
+): SideLabels {
+  const raw = set?.side_labels ?? item.side_labels;
+  if (raw && raw[0]?.trim() && raw[1]?.trim()) {
+    return [raw[0].trim(), raw[1].trim()];
+  }
+  return defaultSideLabels(item.exercise);
+}
+export function resolveSideWorkSeconds(
+  baseWorkSec: number,
+  sideMode: SideMode,
+  perSideWorkSec?: PerSideWorkSec | null,
+): number[] {
+  const fallback = Number.isFinite(baseWorkSec) && baseWorkSec > 0 ? Math.round(baseWorkSec) : 0;
+  if (sideMode === "none") return [fallback];
+  const s0 =
+    perSideWorkSec?.[0] !== null &&
+    perSideWorkSec?.[0] !== undefined &&
+    Number.isFinite(perSideWorkSec[0]) &&
+    perSideWorkSec[0] > 0
+      ? Math.round(perSideWorkSec[0])
+      : fallback;
+  const s1 =
+    perSideWorkSec?.[1] !== null &&
+    perSideWorkSec?.[1] !== undefined &&
+    Number.isFinite(perSideWorkSec[1]) &&
+    perSideWorkSec[1] > 0
+      ? Math.round(perSideWorkSec[1])
+      : fallback;
+  return [s0, s1];
 }
 export function blockWorkItems(block: Block): BlockItem[] {
   return blockItems(block).filter((item) => !isRestBlockItem(item));

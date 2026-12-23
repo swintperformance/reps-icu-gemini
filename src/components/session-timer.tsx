@@ -111,17 +111,34 @@ export function SessionTimer({
   const hasInterval = !isFinished && activeStep !== undefined && activeStep.intervalKind !== 'none' && activeStep.timerMode !== 'off';
   const isPaused = !isFinished && state !== undefined && state.pausedAt !== null;
   const targetSec = state ? stepTargetSeconds(activeStep, state) : (activeStep?.baseSeconds ?? 0);
+  const sideSegments = activeStep?.sideSegments;
+  const activeSideInfo = (() => {
+    if (!hasInterval || !sideSegments || sideSegments.length === 0) return null;
+    let offset = 0;
+    for (const seg of sideSegments) {
+      if (elapsed.phase < offset + seg.seconds) {
+        return { segment: seg, remaining: Math.max(0, offset + seg.seconds - elapsed.phase) };
+      }
+      offset += seg.seconds;
+    }
+    const last = sideSegments[sideSegments.length - 1]!;
+    return { segment: last, remaining: 0 };
+  })();
   const isWorkRestStep =
     hasInterval &&
     activeStep !== undefined &&
     activeStep.timerMode === 'work_rest' &&
     activeStep.workSeconds > 0;
-  const isWorkPhase = isWorkRestStep && elapsed.phase < activeStep.workSeconds;
-  const remainingSec = hasInterval
-    ? isWorkPhase
-      ? Math.max(0, activeStep.workSeconds - elapsed.phase)
-      : Math.max(0, targetSec - elapsed.phase)
-    : 0;
+  const isWorkPhase = activeSideInfo
+    ? activeSideInfo.segment.phase === 'Work'
+    : isWorkRestStep && elapsed.phase < activeStep.workSeconds;
+  const remainingSec = activeSideInfo
+    ? activeSideInfo.remaining
+    : hasInterval
+      ? isWorkPhase
+        ? Math.max(0, activeStep.workSeconds - elapsed.phase)
+        : Math.max(0, targetSec - elapsed.phase)
+      : 0;
 
   const handlePause = () => {
     if (isFinished) return;
@@ -166,15 +183,21 @@ export function SessionTimer({
     ? 'Finished'
     : !activeStep
       ? (isPaused ? 'Interval · Paused' : 'Complete')
-      : activeStep.intervalKind === 'rest'
-        ? (isPaused ? 'Rest · Paused' : 'Rest')
-        : isWorkRestStep
-          ? isWorkPhase
-            ? (isPaused ? 'Work · Paused' : 'Work')
-            : (isPaused ? 'Rest · Paused' : 'Rest')
-          : hasInterval
-            ? (isPaused ? 'Interval · Paused' : 'Interval')
-            : (isPaused ? 'Interval · Paused' : 'Interval');
+      : activeSideInfo
+        ? isPaused
+          ? `${activeSideInfo.segment.phase} · Paused`
+          : activeSideInfo.segment.sideLabel
+            ? `${activeSideInfo.segment.phase} · ${activeSideInfo.segment.sideLabel}`
+            : activeSideInfo.segment.phase
+        : activeStep.intervalKind === 'rest'
+          ? (isPaused ? 'Rest · Paused' : 'Rest')
+          : isWorkRestStep
+            ? isWorkPhase
+              ? (isPaused ? 'Work · Paused' : 'Work')
+              : (isPaused ? 'Rest · Paused' : 'Rest')
+            : hasInterval
+              ? (isPaused ? 'Interval · Paused' : 'Interval')
+              : (isPaused ? 'Interval · Paused' : 'Interval');
 
   return (
     <section className="session-timer" aria-label="Session timer">
@@ -264,14 +287,18 @@ export function SessionTimer({
         </div>
       )}
 
-      {(hasInterval || isPaused) && (pausedSec >= 1 || addedSec > 0) && (
+      {(activeSideInfo || ((hasInterval || isPaused) && (pausedSec >= 1 || addedSec > 0))) && (
         <div className="timer-subbar">
-          <span className="truncate">{activeStep?.label ?? workout.name}</span>
-          <span className="timer-meta" data-testid="interval-extra">
-            {addedSec > 0 ? `+${addedSec}s added` : ''}
-            {addedSec > 0 && pausedSec >= 1 ? ' · ' : ''}
-            {pausedSec >= 1 ? `${Math.floor(pausedSec)}s paused` : ''}
+          <span className="truncate" data-testid="active-segment-label">
+            {activeSideInfo ? activeSideInfo.segment.label : (activeStep?.label ?? workout.name)}
           </span>
+          {(pausedSec >= 1 || addedSec > 0) && (
+            <span className="timer-meta" data-testid="interval-extra">
+              {addedSec > 0 ? `+${addedSec}s added` : ''}
+              {addedSec > 0 && pausedSec >= 1 ? ' · ' : ''}
+              {pausedSec >= 1 ? `${Math.floor(pausedSec)}s paused` : ''}
+            </span>
+          )}
         </div>
       )}
 
