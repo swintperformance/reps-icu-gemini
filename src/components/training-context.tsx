@@ -3,7 +3,7 @@ import { format } from "date-fns";
 import { useAuth } from "@/components/auth-context";
 import type { SessionTimerState } from "@/lib/session-timer";
 import {
-  deleteExerciseInSupabase,
+  deleteCoachExerciseDefaultInSupabase,
   insertBodyweightLogInSupabase,
   insertMaxReviewInSupabase,
   insertScheduledWorkoutsInSupabase,
@@ -13,7 +13,7 @@ import {
   updateMaxReviewStatusInSupabase,
   updateScheduledWorkoutInSupabase,
   upsertAthleteMaxInSupabase,
-  upsertExerciseInSupabase,
+  upsertCoachExerciseDefaultInSupabase,
 } from "@/lib/supabase-data";
 import { initialsFromName } from "@/lib/supabase-mappers";
 import { friendlySupabaseError } from "@/lib/supabase-errors";
@@ -22,19 +22,17 @@ import {
   SAVED_BLOCKS_STORAGE_KEY,
   assignProgram,
   createCustomExerciseRecord,
-  duplicateExerciseInLibrary,
   duplicateSavedBlockTemplate,
   loadPersistedSavedBlocks,
-  removeCustomExerciseFromLibrary,
+  normalizeCoachAttributeTokens,
   savePersistedSavedBlocks,
   setExerciseMax,
   syncAthleteScheduledWeights,
-  updateExerciseDefaultEffortInLibrary,
-  upsertExerciseInLibrary,
   upsertPendingOneRmReview,
   type Athlete,
   type Block,
   type BuilderDeSubType,
+  type CoachExerciseAttributeToken,
   type CreateCustomExerciseInput,
   type DefaultEffortLabel,
   type Exercise,
@@ -81,6 +79,9 @@ function useTrainingState() {
   const [programs, setPrograms] = useState<Program[]>([]);
   const [workouts, setWorkouts] = useState<Workout[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
+  const [coachExerciseDefaults, setCoachExerciseDefaults] = useState<
+    Record<string, CoachExerciseAttributeToken[]>
+  >({});
   const [savedBlocks, setSavedBlocks] = useState<SavedBlock[]>([]);
   const [pendingOneRmReviews, setPendingOneRmReviews] = useState<PendingOneRmReview[]>([]);
   const [scheduled, setScheduled] = useState<Scheduled[]>([]);
@@ -105,6 +106,7 @@ function useTrainingState() {
       setPrograms([]);
       setWorkouts([]);
       setExercises([]);
+      setCoachExerciseDefaults({});
       setSavedBlocks([]);
       setPendingOneRmReviews([]);
       setScheduled([]);
@@ -124,6 +126,7 @@ function useTrainingState() {
       if (seq !== loadSeqRef.current) return;
       setAthletes(data.athletes);
       setExercises(data.exercises);
+      setCoachExerciseDefaults(data.coachExerciseDefaults);
       setPrograms(data.programs);
       setWorkouts(data.workouts);
       setScheduled(data.scheduled);
@@ -146,6 +149,7 @@ function useTrainingState() {
       setPrograms([]);
       setWorkouts([]);
       setExercises([]);
+      setCoachExerciseDefaults({});
       setSavedBlocks([]);
       setPendingOneRmReviews([]);
       setScheduled([]);
@@ -166,24 +170,69 @@ function useTrainingState() {
 
   const clearErrors = () => setLoadErrors([]);
 
-  const syncExercise = (ex: Exercise) => {
-    if (!userId || !isCoachCapable) return;
-    void upsertExerciseInSupabase(ex, userId).then(({ data, error }) => {
-      if (error) {
-        reportError("Save exercise", error);
-        return;
-      }
-      if (data && data.id !== ex.id) {
-        setExercises((prev) => prev.map((row) => (row.id === ex.id ? data : row)));
-      }
-    });
+  const saveCoachExerciseDefaults = async (
+    exerciseId: string,
+    tokens: CoachExerciseAttributeToken[],
+  ): Promise<{ ok: boolean; error: string | null }> => {
+    const normalized = normalizeCoachAttributeTokens(tokens);
+    if (!exerciseId || !normalized) {
+      const msg = "Select at least one valid default attribute before saving.";
+      reportError("Save default attributes", msg);
+      return { ok: false, error: msg };
+    }
+    const previous = coachExerciseDefaults[exerciseId];
+    setCoachExerciseDefaults((prev) => ({ ...prev, [exerciseId]: normalized }));
+    if (!userId || !isCoachCapable) {
+      return { ok: true, error: null };
+    }
+    const { data, error } = await upsertCoachExerciseDefaultInSupabase(
+      userId,
+      exerciseId,
+      normalized,
+    );
+    if (error) {
+      setCoachExerciseDefaults((prev) => {
+        const next = { ...prev };
+        if (previous) next[exerciseId] = previous;
+        else delete next[exerciseId];
+        return next;
+      });
+      reportError("Save default attributes", error);
+      return { ok: false, error };
+    }
+    if (data) {
+      setCoachExerciseDefaults((prev) => ({ ...prev, [exerciseId]: data }));
+    }
+    return { ok: true, error: null };
   };
 
-  const saveExercise = (exercise: Exercise): Exercise => {
-    setExercises((prev) => upsertExerciseInLibrary(prev, exercise));
-    syncExercise(exercise);
-    return exercise;
+  const resetCoachExerciseDefaults = async (
+    exerciseId: string,
+  ): Promise<{ ok: boolean; error: string | null }> => {
+    if (!exerciseId) return { ok: true, error: null };
+    const previous = coachExerciseDefaults[exerciseId];
+    setCoachExerciseDefaults((prev) => {
+      if (!(exerciseId in prev)) return prev;
+      const next = { ...prev };
+      delete next[exerciseId];
+      return next;
+    });
+    if (!userId || !isCoachCapable) {
+      return { ok: true, error: null };
+    }
+    const { error } = await deleteCoachExerciseDefaultInSupabase(userId, exerciseId);
+    if (error) {
+      if (previous) {
+        setCoachExerciseDefaults((prev) => ({ ...prev, [exerciseId]: previous }));
+      }
+      reportError("Reset default attributes", error);
+      return { ok: false, error };
+    }
+    return { ok: true, error: null };
   };
+
+  // Global public.exercises rows are locked for coaches; never mutate public.exercises from client actions.
+  const saveExercise = (exercise: Exercise): Exercise => exercise;
 
   const createCustomExercise = (input: string | CreateCustomExerciseInput): Exercise => {
     const rawName = (typeof input === "string" ? input : input.name).trim();
@@ -191,40 +240,25 @@ function useTrainingState() {
       ? exercises.find((e) => e.name.trim().toLowerCase() === rawName.toLowerCase())
       : undefined;
     if (existing) return existing;
-
-    const created = createCustomExerciseRecord(input, exercises);
-    setExercises((prev) => upsertExerciseInLibrary(prev, created));
-    syncExercise(created);
-    return created;
+    return createCustomExerciseRecord(input, exercises);
   };
 
-  const duplicateExercise = (source: Exercise): Exercise => {
-    const { created } = duplicateExerciseInLibrary(exercises, source);
-    setExercises((prev) => upsertExerciseInLibrary(prev, created));
-    syncExercise(created);
-    return created;
-  };
+  const duplicateExercise = (source: Exercise): Exercise => source;
 
-  const deleteExercise = (id: string) => {
-    const target = exercises.find((e) => e.id === id);
-    if (!target || target.isStock) return;
-    setExercises((prev) => removeCustomExerciseFromLibrary(prev, id));
-    if (userId && isCoachCapable) {
-      void deleteExerciseInSupabase(id).then(({ error }) => reportError("Delete exercise", error));
-    }
+  const deleteExercise = (_id: string) => {
+    // Disabled: coaches cannot delete rows from public.exercises.
   };
 
   const updateExerciseDefaultEffort = (
     nameOrId: string,
-    defaultEffort: DefaultEffortLabel,
-    deSubType?: BuilderDeSubType | null,
+    _defaultEffort: DefaultEffortLabel,
+    _deSubType?: BuilderDeSubType | null,
   ): Exercise => {
-    const res = updateExerciseDefaultEffortInLibrary(exercises, nameOrId, defaultEffort, deSubType);
-    setExercises(res.nextLibrary);
-    if (!res.updated.isStock || res.updated.coachId === userId) {
-      syncExercise(res.updated);
-    }
-    return res.updated;
+    const existing = exercises.find(
+      (e) =>
+        e.id === nameOrId || e.name.trim().toLowerCase() === nameOrId.trim().toLowerCase(),
+    );
+    return existing ?? createCustomExerciseRecord(nameOrId, exercises);
   };
 
   const setAndPersistSavedBlocks = (
@@ -471,6 +505,9 @@ function useTrainingState() {
     programs,
     workouts,
     exercises,
+    coachExerciseDefaults,
+    saveCoachExerciseDefaults,
+    resetCoachExerciseDefaults,
     savedBlocks,
     pendingOneRmReviews,
     scheduled,

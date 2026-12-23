@@ -21,7 +21,6 @@ import {
   InlineExercisePicker,
   buildExerciseEntryDefaults,
 } from "@/components/workout-builder-panel";
-import { effortLabelToMode } from "@/lib/exercise-library";
 import {
   estimateBlockSeconds,
   estimateWorkoutSeconds,
@@ -82,6 +81,7 @@ import {
   updateBlockItemSet,
   type Athlete,
   type Block,
+  type CoachExerciseAttributeToken,
   type CreateCustomExerciseInput,
   type EffortPresetKey,
   type Exercise,
@@ -432,7 +432,9 @@ export function ProgramBuilderWorkspace({
   copyToAllWeeks: controlledCopyToAllWeeks,
   onChangeCopyToAllWeeks,
   onCreateExercise,
-  onSaveExercise,
+  coachExerciseDefaults = {},
+  onSaveCoachDefaults,
+  onResetCoachDefaults,
   onSaveBlockTemplate,
   onChangeTab,
   onChangeProgram,
@@ -447,7 +449,14 @@ export function ProgramBuilderWorkspace({
   copyToAllWeeks?: boolean;
   onChangeCopyToAllWeeks?: (next: boolean) => void;
   onCreateExercise?: (input: string | CreateCustomExerciseInput) => Exercise;
-  onSaveExercise?: (exercise: Exercise) => void;
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>;
+  onSaveCoachDefaults?: (
+    exerciseId: string,
+    tokens: CoachExerciseAttributeToken[],
+  ) => Promise<{ ok: boolean; error: string | null }> | void;
+  onResetCoachDefaults?: (
+    exerciseId: string,
+  ) => Promise<{ ok: boolean; error: string | null }> | void;
   onSaveBlockTemplate?: (saved: SavedBlock) => void;
   onChangeTab?: (nextTab: "week" | "progression") => void;
   onChangeProgram: (next: Program) => void;
@@ -516,11 +525,6 @@ export function ProgramBuilderWorkspace({
       : createCustomExerciseRecord(input, effectiveExercises);
     setLocalExercises((prev) => [...prev.filter((e) => e.id !== created.id), created]);
     return created;
-  };
-
-  const handleSaveEditedExercise = (updated: Exercise) => {
-    setLocalExercises((prev) => [...prev.filter((e) => e.id !== updated.id), updated]);
-    onSaveExercise?.(updated);
   };
 
   const openExerciseEditorForName = (exerciseName: string) => {
@@ -739,7 +743,7 @@ export function ProgramBuilderWorkspace({
         : effectiveExercises;
 
     const createStarterBlock = (blockPos: number) => {
-      const defaults = buildExerciseEntryDefaults(clean, exercisePool, 3);
+      const defaults = buildExerciseEntryDefaults(clean, exercisePool, 3, coachExerciseDefaults);
       const fresh = makeWorkBlockForProgram(blockPos, clean);
       fresh.percent = defaults.percent;
       fresh.effortMode = defaults.effortMode;
@@ -750,6 +754,8 @@ export function ProgramBuilderWorkspace({
       fresh.mTier = defaults.mTier;
       fresh.isUnilateral = defaults.isUnilateral;
       fresh.implementCount = defaults.implementCount;
+      if (defaults.attributes) fresh.attributes = defaults.attributes;
+      else delete fresh.attributes;
       fresh.effort = defaults.effort;
       fresh.sets = defaults.sets;
       return fresh;
@@ -794,7 +800,12 @@ export function ProgramBuilderWorkspace({
 
       const targetBlock = blocks[targetBlockIndex]!;
       const rounds = Math.max(1, targetBlock.sets.length);
-      const defaults = buildExerciseEntryDefaults(clean, exercisePool, rounds);
+      const defaults = buildExerciseEntryDefaults(
+        clean,
+        exercisePool,
+        rounds,
+        coachExerciseDefaults,
+      );
       const newSub = newSubExercise(clean, rounds);
       newSub.percent = defaults.percent;
       newSub.effortMode = defaults.effortMode;
@@ -805,6 +816,7 @@ export function ProgramBuilderWorkspace({
       newSub.mTier = defaults.mTier;
       newSub.isUnilateral = defaults.isUnilateral;
       newSub.implementCount = defaults.implementCount;
+      if (defaults.attributes) newSub.attributes = defaults.attributes;
       newSub.effort = defaults.effort;
       newSub.sets = defaults.sets;
       blocks[targetBlockIndex] = {
@@ -895,7 +907,7 @@ export function ProgramBuilderWorkspace({
         ? [...effectiveExercises, createdExercise]
         : effectiveExercises;
     updateBlockInEntry(entryIndex, dayOffset, blockIdx, (b) =>
-      swapExerciseInBlock(b, itemIndex, nextExerciseName, exercisePool),
+      swapExerciseInBlock(b, itemIndex, nextExerciseName, exercisePool, coachExerciseDefaults),
     );
     setInlineAdder(null);
   };
@@ -1850,19 +1862,27 @@ export function ProgramBuilderWorkspace({
                       );
                     const exDropActive = dropTargetKey === exDropKey;
                     const savedEx = findExerciseInLibrary(effectiveExercises, item.exercise);
-                    const baseActiveAttrs = resolveActiveExerciseAttributes(item);
-                    const needsWeightCol = exerciseRequiresWeight(item, savedEx);
+                    const hasExplicitAttrs = Boolean(
+                      item.attributes && item.attributes.length > 0,
+                    );
+                    const baseActiveAttrs = resolveActiveExerciseAttributes(item, {
+                      savedExercise: savedEx,
+                      coachOverride: savedEx ? coachExerciseDefaults[savedEx.id] : null,
+                    });
+                    const effortPreset = inferEffortPresetFromItem(item);
+                    const isMpItem = effortPreset === "movement";
+                    const needsWeightCol = !isMpItem && exerciseRequiresWeight(item, savedEx);
                     const implCount: 1 | 2 =
                       item.implementCount ??
                       savedEx?.implementCount ??
                       inferImplementCountFromName(item.exercise);
                     const activeAttrs =
+                      !hasExplicitAttrs &&
                       needsWeightCol &&
                       !baseActiveAttrs.includes("percent") &&
                       !baseActiveAttrs.includes("weight")
                         ? (["weight", ...baseActiveAttrs] as typeof baseActiveAttrs)
                         : baseActiveAttrs;
-                    const effortPreset = inferEffortPresetFromItem(item);
                     const exAttrScopeKey = `${ctx.scopePrefix}-ex-attr-${entry.index}-${bIdx}-${itemIdx}`;
                     const attrMenuOpen = openAttrScopeKey === exAttrScopeKey;
                     const hasPercentAttr = activeAttrs.includes("percent");
@@ -2178,7 +2198,7 @@ export function ProgramBuilderWorkspace({
                                           ariaLabel={`${item.exercise} set ${sIdx + 1} %1RM ${ctx.labelSuffix}`}
                                           testId={pctTestId}
                                           inputMode="decimal"
-                                          commitOnPattern={/^(?:\d+(?:\.\d+)?\s*%?|open)$/i}
+                                          commitOnPattern={/^(?:\d+(?:\.\d+)?\s*%?|open|none|)$/i}
                                           onCommit={(raw) =>
                                             updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
                                               updateBlockItemSet(b, itemIdx, sIdx, {
@@ -2199,7 +2219,7 @@ export function ProgramBuilderWorkspace({
                                           testId={`${ctx.scopePrefix}-set-weight-${entry.index}-${bIdx}-${itemIdx}-${sIdx}`}
                                           inputMode="decimal"
                                           commitOnPattern={
-                                            /^(?:\d+(?:\.\d+)?\s*(?:lbs?|kg)?|open)$/i
+                                            /^(?:\d+(?:\.\d+)?\s*(?:lbs?|kg)?|open|none|)$/i
                                           }
                                           onCommit={(raw) =>
                                             updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
@@ -3608,32 +3628,15 @@ export function ProgramBuilderWorkspace({
       {editingExercise && (
         <ExerciseEditorModal
           value={editingExercise}
-          existingExercises={effectiveExercises}
+          coachOverride={coachExerciseDefaults[editingExercise.id] ?? null}
           onClose={() => setEditingExercise(null)}
-          onSave={(draft) => {
-            const nextDeSub =
-              effortLabelToMode(draft.defaultEffort).effortMode === "DE"
-                ? (draft.deSubType ?? (draft.category === "Power/Plyo" ? "DE_plyo" : "DE_loaded"))
-                : null;
-            const updated: Exercise = {
-              ...editingExercise,
-              name: draft.name.trim(),
-              category: draft.category,
-              defaultEffort: draft.defaultEffort,
-              loadBasis: draft.loadBasis,
-              eTier: draft.eTier,
-              mTier: draft.mTier,
-              isUnilateral: draft.isUnilateral,
-              plyoRating: draft.plyoRating,
-              bodyweightFactor: draft.bodyweightFactor,
-              ...(draft.videoUrl?.trim() ? { videoUrl: draft.videoUrl.trim() } : {}),
-              ...(nextDeSub ? { deSubType: nextDeSub } : {}),
-            };
-            if (!draft.videoUrl?.trim()) delete updated.videoUrl;
-            if (!nextDeSub) delete updated.deSubType;
-            handleSaveEditedExercise(updated);
+          onSaveCoachDefaults={async (exerciseId, tokens) => {
+            const res = await onSaveCoachDefaults?.(exerciseId, tokens);
+            if (res && !res.ok) return res;
             setEditingExercise(null);
+            return { ok: true, error: null };
           }}
+          onResetCoachDefaults={onResetCoachDefaults}
         />
       )}
     </div>

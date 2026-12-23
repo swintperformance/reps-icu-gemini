@@ -183,21 +183,18 @@ describe("v5 MP (Movement Prep) catalog support", () => {
     const mpBlock = applyEffortPresetToBlockItem(starter, 0, "movement", stretchLib);
     assert.equal(mpBlock.effortMode, "MP");
     assert.equal(mpBlock.effort, "MP");
-    assert.deepEqual(resolveActiveExerciseAttributes(mpBlock), [
-      "time",
-      "interval",
-      "restInterval",
-    ]);
+    assert.deepEqual(resolveActiveExerciseAttributes(mpBlock), ["interval"]);
     const s0 = mpBlock.sets[0]!;
-    assert.equal(s0.workSeconds, 30);
-    assert.equal(s0.restIntervalSec, 15);
+    assert.equal(s0.workSeconds, 0);
+    assert.equal(s0.restIntervalSec, undefined);
     assert.equal(s0.intervalSec, 45);
     assert.equal(s0.interval, 45);
+    assert.equal(s0.weight, null);
+    assert.equal(s0.percent, undefined);
 
     const timer = resolveBlockTimer(mpBlock);
-    assert.equal(timer.mode, "work_rest");
-    assert.equal(timer.workIntervalSec, 30);
-    assert.equal(timer.restIntervalSec, 15);
+    assert.equal(timer.mode, "interval");
+    assert.equal(timer.intervalSec, 45);
 
     const load = calculateWorkload(
       { id: "w-mp", name: "Warmup", category: "Mobility/Isometric", blocks: [mpBlock] },
@@ -207,7 +204,7 @@ describe("v5 MP (Movement Prep) catalog support", () => {
     );
     assert.equal(load.S_neuro, 0);
     assert.equal(load.S_mech, 0);
-    assert.equal(load.S_met, 0.125);
+    assert.equal(load.S_met, 0.25 * (45 / 60));
     assert.equal(load.unknownLoads, 0);
   });
 

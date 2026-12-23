@@ -47,6 +47,7 @@ import {
   resolveSetTestMode,
   updateBlockItemSet,
   type Block,
+  type CoachExerciseAttributeToken,
   type CreateCustomExerciseInput,
   type EffortPresetKey,
   type Exercise,
@@ -120,6 +121,7 @@ function BlockModalRirInput({
 export function BlockLibraryView({
   savedBlocks,
   exercises,
+  coachExerciseDefaults = {},
   editorTarget,
   onOpenEditor,
   onCloseEditor,
@@ -131,6 +133,7 @@ export function BlockLibraryView({
 }: {
   savedBlocks: SavedBlock[];
   exercises: Exercise[];
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>;
   editorTarget: SavedBlock | "new" | null;
   onOpenEditor: (target: SavedBlock | "new") => void;
   onCloseEditor: () => void;
@@ -344,6 +347,7 @@ export function BlockLibraryView({
         <BlockEditorModal
           value={editorTarget}
           exercises={exercises}
+          coachExerciseDefaults={coachExerciseDefaults}
           onClose={onCloseEditor}
           onCreateExercise={onCreateExercise}
           onSave={(saved) => {
@@ -357,9 +361,12 @@ export function BlockLibraryView({
   );
 }
 
-function buildStarterBlockForEditor(exercises: Exercise[]): Block {
+function buildStarterBlockForEditor(
+  exercises: Exercise[],
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>,
+): Block {
   const firstExercise = exercises[0]?.name ?? "Back Squat";
-  const defaults = buildExerciseEntryDefaults(firstExercise, exercises, 3);
+  const defaults = buildExerciseEntryDefaults(firstExercise, exercises, 3, coachExerciseDefaults);
   const block = newBlock(firstExercise);
   block.title = "Custom Training Block";
   block.roundInterval = 180;
@@ -370,6 +377,7 @@ function buildStarterBlockForEditor(exercises: Exercise[]): Block {
   block.eTier = defaults.eTier;
   block.mTier = defaults.mTier;
   block.isUnilateral = defaults.isUnilateral;
+  if (defaults.attributes) block.attributes = defaults.attributes;
   block.effort = defaults.effort;
   block.sets = defaults.sets;
   return block;
@@ -378,12 +386,14 @@ function buildStarterBlockForEditor(exercises: Exercise[]): Block {
 export function BlockEditorModal({
   value,
   exercises,
+  coachExerciseDefaults = {},
   onClose,
   onSave,
   onCreateExercise,
 }: {
   value: SavedBlock | "new";
   exercises: Exercise[];
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>;
   onClose: () => void;
   onSave: (saved: SavedBlock) => void;
   onCreateExercise?: ((input: string | CreateCustomExerciseInput) => Exercise) | undefined;
@@ -398,7 +408,9 @@ export function BlockEditorModal({
   const [name, setName] = useState(() => (value === "new" ? "" : value.name));
   const [category, setCategory] = useState(() => (value === "new" ? "Strength" : value.category));
   const [block, setBlock] = useState<Block>(() =>
-    value === "new" ? buildStarterBlockForEditor(exercises) : structuredClone(value.block),
+    value === "new"
+      ? buildStarterBlockForEditor(exercises, coachExerciseDefaults)
+      : structuredClone(value.block),
   );
   const [intervalText, setIntervalText] = useState(() =>
     block.roundInterval && block.roundInterval > 0 ? sessionClock(block.roundInterval) : "",
@@ -422,7 +434,7 @@ export function BlockEditorModal({
         ? [...effectiveExercises, createdExercise]
         : effectiveExercises;
     const rounds = Math.max(1, block.sets.length);
-    const defaults = buildExerciseEntryDefaults(exerciseName, pool, rounds);
+    const defaults = buildExerciseEntryDefaults(exerciseName, pool, rounds, coachExerciseDefaults);
     const sub = newSubExercise(exerciseName, rounds);
     sub.percent = defaults.percent;
     sub.effortMode = defaults.effortMode;
@@ -431,6 +443,7 @@ export function BlockEditorModal({
     sub.eTier = defaults.eTier;
     sub.mTier = defaults.mTier;
     sub.isUnilateral = defaults.isUnilateral;
+    if (defaults.attributes) sub.attributes = defaults.attributes;
     sub.effort = defaults.effort;
     sub.sets = defaults.sets;
     setBlock((prev) => ({
@@ -630,7 +643,13 @@ export function BlockEditorModal({
             <div className="grid gap-2 max-h-[340px] overflow-y-auto pr-1">
               {items.map((item, itemIdx) => {
                 if (isRestBlockItem(item)) return null;
-                const activeAttrs = resolveActiveExerciseAttributes(item);
+                const savedEx = effectiveExercises.find(
+                  (e) => e.name.trim().toLowerCase() === item.exercise.trim().toLowerCase(),
+                );
+                const activeAttrs = resolveActiveExerciseAttributes(item, {
+                  savedExercise: savedEx,
+                  coachOverride: savedEx ? coachExerciseDefaults[savedEx.id] : null,
+                });
                 const effortPreset = inferEffortPresetFromItem(item);
                 const colCountClass = `cols-${Math.min(7, Math.max(1, activeAttrs.length))}`;
                 const hideTestAndFinalRir =

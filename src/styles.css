@@ -3471,6 +3471,9 @@ input[type="number"].input {
     34px minmax(68px, 0.9fr) minmax(56px, 0.6fr) minmax(66px, 0.85fr) minmax(66px, 0.85fr)
     minmax(84px, 1fr) 30px;
 }
+.builder-set-table-row.mode-interval-only {
+  grid-template-columns: 34px minmax(96px, 1fr) 30px;
+}
 .builder-set-table-row.header {
   font-size: 10px;
   font-weight: 700;

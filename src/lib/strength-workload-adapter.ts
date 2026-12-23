@@ -262,8 +262,13 @@ export function calculateWorkload(
         }
 
         const resolvedPlyo = item.plyoRating ?? saved?.plyoRating ?? inferred.defaultPlyoRating;
+        const rawIntervalSec = Math.max(0, set.intervalSec ?? set.interval ?? 0);
         const durationMinutes =
-          set.workSeconds > 0 ? set.workSeconds / 60 : Math.max(0.25, set.reps * 0.05);
+          set.workSeconds > 0
+            ? set.workSeconds / 60
+            : isPrep && rawIntervalSec > 0
+              ? rawIntervalSec / 60
+              : Math.max(0.25, set.reps * 0.05);
 
         const baseInput: SetLoadInput = {
           exerciseName: item.exercise,

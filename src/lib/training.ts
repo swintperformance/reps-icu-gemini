@@ -9,14 +9,19 @@ import {
 } from "./exercise-library";
 
 export {
+  COACH_EXERCISE_ATTRIBUTE_LABELS,
+  COACH_EXERCISE_ATTRIBUTE_TOKENS,
   EXERCISE_CATEGORIES,
   DEFAULT_EFFORT_OPTIONS,
   EXERCISE_LOAD_BASIS_OPTIONS,
   EXERCISE_TIER_PRESETS,
   EXERCISE_LIBRARY_STORAGE_KEY,
   STOCK_EXERCISES,
+  builderAttrsToCoachTokens,
+  coachTokensToBuilderAttrs,
   compactEffortBadge,
   createCustomExerciseRecord,
+  deriveBankFallbackAttributes,
   duplicateExerciseInLibrary,
   effortLabelToMode,
   exerciseRequiresWeight,
@@ -28,12 +33,16 @@ export {
   loadPersistedExerciseLibrary,
   mergeExerciseLibraryState,
   modeToDefaultEffort,
+  normalizeCoachAttributeTokens,
   removeCustomExerciseFromLibrary,
+  resolveEffectiveDefaultAttributes,
   resolveExerciseFStruct,
   savePersistedExerciseLibrary,
   toYouTubeNoCookieEmbedUrl,
   updateExerciseDefaultEffortInLibrary,
   upsertExerciseInLibrary,
+  type CoachExerciseAttributeToken,
+  type CoachExerciseDefault,
   type CreateCustomExerciseInput,
   type DefaultEffortLabel,
   type Exercise,
@@ -1261,7 +1270,7 @@ export function updateBlockItemSet(
     }
     if (patch.percentText !== undefined) {
       const raw = patch.percentText.trim().toLowerCase();
-      if (!raw || raw === "open" || raw === "-") {
+      if (!raw || raw === "open" || raw === "-" || raw === "none") {
         updated.percent = null;
       } else {
         const match = raw.match(/^(\d+(?:\.\d+)?)\s*%?$/);
@@ -1279,7 +1288,7 @@ export function updateBlockItemSet(
     }
     if (patch.externalWeightText !== undefined) {
       const raw = patch.externalWeightText.trim().toLowerCase();
-      if (!raw || raw === "open" || raw === "-") {
+      if (!raw || raw === "open" || raw === "-" || raw === "none") {
         updated.weight = null;
         updated.weightSource = null;
       } else {

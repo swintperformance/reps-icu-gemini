@@ -106,24 +106,17 @@ describe('Effort presets & dynamic exercise attributes', () => {
     assert.deepEqual(resolveActiveExerciseAttributes(repEffort), ['weight', 'reps', 'interval']);
     assert.equal(repEffort.effortMode, 'RE');
 
-    // Movement Prep (MP) strips %1RM and 1RM-derived weights, defaults to Work/Rest Interval mode,
+    // Movement Prep (MP) strips %1RM and 1RM-derived weights, defaults to interval-only mode,
     // and produces 0 mechanical stress when unloaded with 0 unknown load warnings
     const movement = applyEffortPresetToBlockItem(start, 0, 'movement', STOCK_EXERCISES);
     assert.equal(inferEffortPresetFromItem(movement), 'movement');
     assert.equal(movement.effortMode, 'MP');
-    assert.deepEqual(resolveActiveExerciseAttributes(movement), [
-      'weight',
-      'time',
-      'interval',
-      'restInterval',
-    ]);
+    assert.deepEqual(resolveActiveExerciseAttributes(movement), ['interval']);
     assert.equal(movement.percent, null);
     assert.equal(movement.sets[0]?.percent, undefined);
     assert.equal(movement.sets[0]?.weight, null);
-    assert.equal(
-      (movement.sets[0]?.workSeconds ?? 0) + (movement.sets[0]?.restIntervalSec ?? 0),
-      movement.sets[0]?.intervalSec,
-    );
+    assert.equal(movement.sets[0]?.workSeconds, 0);
+    assert.ok((movement.sets[0]?.intervalSec ?? 0) > 0);
     assert.equal(movement.eTier, 0);
 
     const movementLoad = calculateWorkload(

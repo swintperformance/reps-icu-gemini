@@ -814,12 +814,6 @@ export function TrainingApp({ page }: { page: Page }) {
                     New workout
                   </Button>
                 )}
-                {page === "Exercises" && (
-                  <Button onClick={() => setExerciseEditor("new")}>
-                    <Plus />
-                    Add custom exercise
-                  </Button>
-                )}
                 {page === "Blocks" && (
                   <Button onClick={() => setBlockEditor("new")}>
                     <Plus />
@@ -1300,13 +1294,12 @@ export function TrainingApp({ page }: { page: Page }) {
             {page === "Exercises" && (
               <ExerciseLibraryView
                 exercises={t.exercises}
+                coachExerciseDefaults={t.coachExerciseDefaults}
                 editorTarget={exerciseEditor}
                 onOpenEditor={setExerciseEditor}
                 onCloseEditor={() => setExerciseEditor(null)}
-                onSaveExercise={t.saveExercise}
-                onCreateCustomExercise={t.createCustomExercise}
-                onDuplicateExercise={t.duplicateExercise}
-                onDeleteExercise={t.deleteExercise}
+                onSaveCoachDefaults={t.saveCoachExerciseDefaults}
+                onResetCoachDefaults={t.resetCoachExerciseDefaults}
                 onNotice={showNotice}
               />
             )}
@@ -1314,6 +1307,7 @@ export function TrainingApp({ page }: { page: Page }) {
               <BlockLibraryView
                 savedBlocks={t.savedBlocks}
                 exercises={t.exercises}
+                coachExerciseDefaults={t.coachExerciseDefaults}
                 editorTarget={blockEditor}
                 onOpenEditor={setBlockEditor}
                 onCloseEditor={() => setBlockEditor(null)}
@@ -2345,10 +2339,16 @@ function WorkoutBuilder({
         onSaveBlockTemplate={t.saveBlockTemplate}
         onCopyBlockToClipboard={t.setBlockClipboard}
         onCreateExercise={t.createCustomExercise}
-        onSaveExercise={t.saveExercise}
-        onSetDefaultEffort={(name, defaultEffort, deSubType) => {
-          t.updateExerciseDefaultEffort(name, defaultEffort, deSubType);
-          onNotice?.(`Updated default effort for "${name}" to ${defaultEffort}.`);
+        coachExerciseDefaults={t.coachExerciseDefaults}
+        onSaveCoachDefaults={async (exerciseId, tokens) => {
+          const res = await t.saveCoachExerciseDefaults(exerciseId, tokens);
+          if (res.ok) onNotice?.("Saved default attributes.");
+          return res;
+        }}
+        onResetCoachDefaults={async (exerciseId) => {
+          const res = await t.resetCoachExerciseDefaults(exerciseId);
+          if (res.ok) onNotice?.("Reset to bank default attributes.");
+          return res;
         }}
       />
     </Modal>
@@ -2533,7 +2533,17 @@ export function ProgramEditor({
         copyToAllWeeks={copyToAllWeeks}
         onChangeCopyToAllWeeks={setCopyToAllWeeks}
         onCreateExercise={t.createCustomExercise}
-        onSaveExercise={t.saveExercise}
+        coachExerciseDefaults={t.coachExerciseDefaults}
+        onSaveCoachDefaults={async (exerciseId, tokens) => {
+          const res = await t.saveCoachExerciseDefaults(exerciseId, tokens);
+          if (res.ok) onNotice?.("Saved default attributes.");
+          return res;
+        }}
+        onResetCoachDefaults={async (exerciseId) => {
+          const res = await t.resetCoachExerciseDefaults(exerciseId);
+          if (res.ok) onNotice?.("Reset to bank default attributes.");
+          return res;
+        }}
         onSaveBlockTemplate={t.saveBlockTemplate}
         onChangeTab={(next) => setTab(next === "week" ? "build" : "zoom")}
         onChangeProgram={setForm}
@@ -2915,6 +2925,7 @@ function SessionDialog({
               workout={form}
               athlete={athlete}
               exercises={t.exercises}
+              coachExerciseDefaults={t.coachExerciseDefaults}
               sessions={related}
               onStart={handleStartWorkout}
               onStartOver={handleStartOver}
@@ -2963,6 +2974,7 @@ function SessionDialog({
                 workout={form}
                 athlete={athlete}
                 exercises={t.exercises}
+                coachExerciseDefaults={t.coachExerciseDefaults}
                 steps={steps}
                 activeStepIndex={activeStepIndex}
                 onChangeWorkout={(next) => {

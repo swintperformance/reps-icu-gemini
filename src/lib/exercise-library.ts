@@ -24,6 +24,137 @@ export const EXERCISE_LOAD_BASIS_OPTIONS = ["1rm", "external_only", "time_only"]
 
 export type ExerciseLoadBasis = (typeof EXERCISE_LOAD_BASIS_OPTIONS)[number];
 
+export const COACH_EXERCISE_ATTRIBUTE_TOKENS = [
+  "interval",
+  "pct_1rm",
+  "weight",
+  "reps",
+  "distance_or_time",
+  "rest",
+] as const;
+
+export type CoachExerciseAttributeToken = (typeof COACH_EXERCISE_ATTRIBUTE_TOKENS)[number];
+
+export const COACH_EXERCISE_ATTRIBUTE_LABELS: Record<CoachExerciseAttributeToken, string> = {
+  interval: "Interval",
+  pct_1rm: "%1RM",
+  weight: "Weight",
+  reps: "Reps",
+  distance_or_time: "Distance / Time",
+  rest: "Rest",
+};
+
+export interface CoachExerciseDefault {
+  coach_id: string;
+  exercise_id: string;
+  default_attributes: CoachExerciseAttributeToken[];
+}
+
+const COACH_ATTR_TOKEN_SET = new Set<string>(COACH_EXERCISE_ATTRIBUTE_TOKENS);
+
+export function normalizeCoachAttributeTokens(raw: unknown): CoachExerciseAttributeToken[] | null {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<CoachExerciseAttributeToken>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const token = item.trim().toLowerCase();
+    if (COACH_ATTR_TOKEN_SET.has(token)) {
+      seen.add(token as CoachExerciseAttributeToken);
+    }
+  }
+  if (seen.size === 0) return null;
+  return COACH_EXERCISE_ATTRIBUTE_TOKENS.filter((token) => seen.has(token));
+}
+
+export function deriveBankFallbackAttributes(
+  exercise: Pick<Exercise, "defaultEffort" | "loadBasis" | "requiresWeight" | "defaultLoadType">,
+): CoachExerciseAttributeToken[] {
+  const { effortMode } = effortLabelToMode(exercise.defaultEffort);
+  if (effortMode === "MP") return ["interval"];
+  if (exercise.loadBasis === "1rm") return ["pct_1rm", "reps"];
+  if (exercise.loadBasis === "time_only" || exercise.defaultEffort === "Isometric / Mobility") {
+    return ["distance_or_time"];
+  }
+  const rawLoadType = exercise.defaultLoadType?.trim().toLowerCase();
+  if (
+    exercise.requiresWeight === true ||
+    exercise.loadBasis === "external_only" ||
+    (rawLoadType && rawLoadType !== "none")
+  ) {
+    return ["weight", "reps"];
+  }
+  return ["reps"];
+}
+
+export function resolveEffectiveDefaultAttributes(
+  exercise: Pick<
+    Exercise,
+    "defaultAttributes" | "defaultEffort" | "loadBasis" | "requiresWeight" | "defaultLoadType"
+  >,
+  coachOverride?: { default_attributes?: CoachExerciseAttributeToken[] | null } | CoachExerciseAttributeToken[] | null,
+): CoachExerciseAttributeToken[] {
+  const overrideRaw = Array.isArray(coachOverride)
+    ? coachOverride
+    : coachOverride?.default_attributes;
+  const normalizedOverride = normalizeCoachAttributeTokens(overrideRaw);
+  if (normalizedOverride) return normalizedOverride;
+
+  const normalizedBank = normalizeCoachAttributeTokens(exercise.defaultAttributes);
+  if (normalizedBank) return normalizedBank;
+
+  return deriveBankFallbackAttributes(exercise);
+}
+
+type BuilderAttributeToken =
+  | "percent"
+  | "weight"
+  | "reps"
+  | "time"
+  | "interval"
+  | "restInterval"
+  | "rir";
+
+export function coachTokensToBuilderAttrs(
+  tokens: readonly CoachExerciseAttributeToken[],
+): BuilderAttributeToken[] {
+  const mapped: BuilderAttributeToken[] = [];
+  for (const token of tokens) {
+    if (token === "pct_1rm") mapped.push("percent");
+    else if (token === "weight") mapped.push("weight");
+    else if (token === "reps") mapped.push("reps");
+    else if (token === "distance_or_time") mapped.push("time");
+    else if (token === "interval") mapped.push("interval");
+    else if (token === "rest") mapped.push("restInterval");
+  }
+  const order: BuilderAttributeToken[] = [
+    "percent",
+    "weight",
+    "reps",
+    "time",
+    "interval",
+    "restInterval",
+    "rir",
+  ];
+  const unique = new Set(mapped);
+  return order.filter((k) => unique.has(k));
+}
+
+export function builderAttrsToCoachTokens(
+  attrs: readonly BuilderAttributeToken[],
+): CoachExerciseAttributeToken[] {
+  const mapped: CoachExerciseAttributeToken[] = [];
+  for (const attr of attrs) {
+    if (attr === "percent") mapped.push("pct_1rm");
+    else if (attr === "weight") mapped.push("weight");
+    else if (attr === "reps") mapped.push("reps");
+    else if (attr === "time") mapped.push("distance_or_time");
+    else if (attr === "interval") mapped.push("interval");
+    else if (attr === "restInterval") mapped.push("rest");
+  }
+  return normalizeCoachAttributeTokens(mapped) ?? [];
+}
+
+
 export type Exercise = {
   id: string;
   coachId?: string | null;
@@ -49,6 +180,7 @@ export type Exercise = {
   plyoRating: number | null;
   bodyweightFactor: number;
   deSubType?: DeSubType | null;
+  defaultAttributes?: CoachExerciseAttributeToken[] | null;
 };
 
 export type ExerciseTierPreset = {

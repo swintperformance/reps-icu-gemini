@@ -23,10 +23,12 @@ import {
   isSafeMediaUrl,
   isSetRirManual,
   resolveAutoProjectedRir,
+  resolveEffectiveDefaultAttributes,
   resolveFinalSetRir,
   resolveSetTestMode,
   type Athlete,
   type BlockItem,
+  type CoachExerciseAttributeToken,
   type Exercise,
   type Scheduled,
   type TrainingSet,
@@ -107,6 +109,7 @@ type SessionBlocksProps = {
   workout: Scheduled;
   athlete: Athlete | undefined;
   exercises?: Exercise[];
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>;
   steps: SessionStep[];
   activeStepIndex: number;
   onChangeWorkout: (next: Scheduled) => void;
@@ -119,6 +122,7 @@ export function SessionBlocks({
   workout,
   athlete,
   exercises = [],
+  coachExerciseDefaults = {},
   steps,
   activeStepIndex,
   onChangeWorkout,
@@ -292,7 +296,30 @@ export function SessionBlocks({
                       </div>
                     );
                   }
-                  const inputMode = exerciseInputMode(item);
+                  const savedExercise = findExerciseInLibrary(exercises, item.exercise);
+                  const coachOverride = savedExercise
+                    ? (coachExerciseDefaults[savedExercise.id] ?? null)
+                    : null;
+                  const hasOverrideOrBankAttrs = Boolean(
+                    !(item.attributes && item.attributes.length > 0) &&
+                      ((coachOverride && coachOverride.length > 0) ||
+                        (savedExercise?.defaultAttributes &&
+                          savedExercise.defaultAttributes.length > 0)),
+                  );
+                  const effectiveDefaultAttrs =
+                    hasOverrideOrBankAttrs && savedExercise
+                      ? resolveEffectiveDefaultAttributes(savedExercise, coachOverride)
+                      : null;
+                  const inputMode =
+                    effectiveDefaultAttrs
+                      ? effectiveDefaultAttrs.includes("distance_or_time") &&
+                        !effectiveDefaultAttrs.includes("reps")
+                        ? "time"
+                        : effectiveDefaultAttrs.includes("weight") ||
+                            effectiveDefaultAttrs.includes("pct_1rm")
+                          ? "weight-reps"
+                          : "reps"
+                      : exerciseInputMode(item);
                   const setPercents = item.sets.map((s) =>
                     s.percent !== undefined ? s.percent : item.percent,
                   );
@@ -305,10 +332,12 @@ export function SessionBlocks({
                     athlete && hasAnyPercent
                       ? exerciseMaxEntry(athlete.maxes, item.exercise)
                       : undefined;
-                  const savedExercise = findExerciseInLibrary(exercises, item.exercise);
                   const showWeightColumn =
-                    inputMode === "weight-reps" ||
-                    exerciseRequiresWeight(item, savedExercise);
+                    effectiveDefaultAttrs
+                      ? effectiveDefaultAttrs.includes("weight") ||
+                        effectiveDefaultAttrs.includes("pct_1rm")
+                      : inputMode === "weight-reps" ||
+                        exerciseRequiresWeight(item, savedExercise);
                   const previewGif = isSafeMediaUrl(savedExercise?.previewGifUrl);
                   const safeVideoUrl = isSafeMediaUrl(savedExercise?.videoUrl);
                   const showGif = Boolean(previewGif && !brokenGifs[previewGif]);

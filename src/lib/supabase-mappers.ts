@@ -5,6 +5,7 @@ import {
   inferExerciseDefaultsFromName,
   isSafeMediaUrl,
   modeToDefaultEffort,
+  normalizeCoachAttributeTokens,
   type Exercise,
   type ExerciseCategory,
   type ExerciseLoadBasis,
@@ -44,6 +45,13 @@ export interface SupabaseExerciseRow {
   description?: string | null;
   preview_gif_url?: string | null;
   video_url?: string | null;
+  default_attributes?: string[] | null;
+}
+
+export interface SupabaseCoachExerciseDefaultRow {
+  coach_id: string;
+  exercise_id: string;
+  default_attributes: string[] | null;
 }
 
 export interface SupabaseProfileRow {
@@ -206,6 +214,8 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
   const safeGif = isSafeMediaUrl(row.preview_gif_url) ?? undefined;
   const cleanDescription = row.description?.trim() || undefined;
 
+  const defaultAttributes = normalizeCoachAttributeTokens(row.default_attributes);
+
   return {
     id: row.id,
     coachId: row.coach_id,
@@ -233,6 +243,7 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
     ...(cleanDescription ? { description: cleanDescription } : {}),
     ...(safeGif ? { previewGifUrl: safeGif } : {}),
     ...(safeVideo ? { videoUrl: safeVideo } : {}),
+    ...(defaultAttributes ? { defaultAttributes } : {}),
   };
 }
 

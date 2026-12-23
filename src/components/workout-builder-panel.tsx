@@ -46,6 +46,7 @@ import {
   blockItems,
   blockWorkItems,
   cloneWorkout,
+  coachTokensToBuilderAttrs,
   compactEffortBadge,
   createCustomExerciseRecord,
   createSavedBlockTemplate,
@@ -66,6 +67,7 @@ import {
   reorderBlockExercises,
   reorderBlocks,
   resolveAutoProjectedRir,
+  resolveEffectiveDefaultAttributes,
   resolveSetTestMode,
   sampleSavedBlocks,
   workingWeight,
@@ -74,9 +76,11 @@ import {
   type BlockItem,
   type BuilderDeSubType,
   type BuilderEffortMode,
+  type CoachExerciseAttributeToken,
   type CreateCustomExerciseInput,
   type DefaultEffortLabel,
   type Exercise,
+  type ExerciseAttributeKey,
   type ExerciseCategory,
   type ExerciseLoadBasis,
   type MoveExerciseTarget,
@@ -150,6 +154,7 @@ export function buildExerciseEntryDefaults(
   exerciseName: string,
   library: Exercise[],
   rounds: number,
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>,
 ): {
   percent: number | null;
   effort: string;
@@ -161,64 +166,113 @@ export function buildExerciseEntryDefaults(
   isUnilateral: boolean;
   implementCount: 1 | 2;
   plyoRating?: number;
+  attributes?: ExerciseAttributeKey[];
   sets: TrainingSet[];
 } {
   const cleanName = exerciseName.trim();
   const saved = findExerciseInLibrary(library, cleanName);
+  const coachOverride = saved ? (coachExerciseDefaults?.[saved.id] ?? null) : null;
+  const hasExplicitDefaultAttrs = Boolean(
+    (coachOverride && coachOverride.length > 0) ||
+      (saved?.defaultAttributes && saved.defaultAttributes.length > 0),
+  );
+  const resolvedBuilderAttrs = saved
+    ? coachTokensToBuilderAttrs(resolveEffectiveDefaultAttributes(saved, coachOverride))
+    : [];
   const preMeta = resolveExerciseMetadataForBuilder(cleanName, {}, library);
   const isMP =
     preMeta.effortMode === "MP" || saved?.defaultEffort === "Movement Prep (MP)";
   const isTime =
-    isMP ||
+    !isMP &&
     (saved
       ? saved.loadBasis === "time_only" || saved.defaultEffort === "Isometric / Mobility"
       : /\b(stretch|windmill|plank|hold)\b/i.test(cleanName));
-  const needsWeight = exerciseRequiresWeight({ percent: null, sets: [] }, saved);
-  const isPercent = saved ? !isTime && saved.loadBasis === "1rm" : false;
-  const meta = resolveExerciseMetadataForBuilder(cleanName, {}, library, { isTimed: isTime });
+  const rawLoadType = saved?.defaultLoadType?.trim().toLowerCase();
+  const hasMetadataWeight = Boolean(
+    saved?.requiresWeight === true ||
+      saved?.loadBasis === "external_only" ||
+      (rawLoadType && rawLoadType !== "none"),
+  );
+  const isPercent = saved ? !isMP && !isTime && saved.loadBasis === "1rm" : false;
+  const meta = resolveExerciseMetadataForBuilder(cleanName, {}, library, {
+    isTimed: isMP || isTime,
+  });
 
-  const loadKind: LoadKind = isTime
-    ? "time"
-    : isPercent
-      ? "percent"
-      : meta.deSubType === "DE_plyo"
-        ? "reps"
-        : "external";
+  const loadKind: LoadKind =
+    hasExplicitDefaultAttrs && resolvedBuilderAttrs.length > 0
+      ? resolvedBuilderAttrs.includes("percent")
+        ? "percent"
+        : resolvedBuilderAttrs.includes("weight")
+          ? "external"
+          : resolvedBuilderAttrs.includes("time") ||
+              (isMP && resolvedBuilderAttrs.includes("interval"))
+            ? "time"
+            : "reps"
+      : isMP
+        ? "time"
+        : isTime
+          ? "time"
+          : isPercent
+            ? "percent"
+            : meta.deSubType === "DE_plyo"
+              ? "reps"
+              : hasMetadataWeight
+                ? "external"
+                : "reps";
   const effort = isMP
     ? "MP"
-    : isTime
+    : loadKind === "time"
       ? `Time · ${meta.effortMode}`
       : buildEffortFromItem(meta.effortMode, meta.deSubType, loadKind);
 
-  const starterPercent = isPercent ? 75 : null;
-  const starterReps = isTime ? 1 : meta.effortMode === "DE" ? 5 : 8;
-  const mpTiming = isMP
-    ? normalizeWorkRestInterval(
-        DEFAULT_MP_WORK_SECONDS,
-        saved?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS,
-      )
-    : null;
-  const starterWorkSeconds = mpTiming ? mpTiming.workSeconds : isTime ? 20 : 0;
+  const starterPercent = loadKind === "percent" ? 75 : null;
+  const starterReps =
+    loadKind === "time" || (isMP && !resolvedBuilderAttrs.includes("reps"))
+      ? 1
+      : meta.effortMode === "DE"
+        ? 5
+        : 8;
+  const useInterval =
+    resolvedBuilderAttrs.includes("interval") || (!hasExplicitDefaultAttrs && isMP);
+  const useRest = resolvedBuilderAttrs.includes("restInterval");
+  const mpIntervalSec = useInterval
+    ? DEFAULT_MP_WORK_SECONDS + (saved?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS)
+    : 0;
+  const starterWorkSeconds =
+    hasExplicitDefaultAttrs
+      ? resolvedBuilderAttrs.includes("time")
+        ? DEFAULT_MP_WORK_SECONDS
+        : 0
+      : isMP
+        ? 0
+        : isTime
+          ? 20
+          : 0;
+  const starterRestIntervalSec = useRest
+    ? (saved?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS)
+    : undefined;
 
   const sets: TrainingSet[] = Array.from({ length: Math.max(1, rounds) }, (_, sIdx) => ({
     reps: starterReps,
     weight: null,
     weightSource: null,
     done: false,
-    interval: mpTiming ? mpTiming.interval : 0,
+    interval: useInterval ? mpIntervalSec : 0,
+    ...(useInterval ? { intervalSec: mpIntervalSec } : {}),
+    ...(starterRestIntervalSec !== undefined ? { restIntervalSec: starterRestIntervalSec } : {}),
     workSeconds: starterWorkSeconds,
-    ...(mpTiming
-      ? {
-          workIntervalSec: mpTiming.workIntervalSec,
-          restIntervalSec: mpTiming.restIntervalSec,
-          intervalSec: mpTiming.intervalSec,
-        }
-      : {}),
-    rir: projectRirFromIntensity(starterPercent, meta.effortMode, starterReps, sIdx),
+    rir: isMP ? 5 : projectRirFromIntensity(starterPercent, meta.effortMode, starterReps, sIdx),
     rirManual: false,
     ...(starterPercent !== null ? { percent: starterPercent } : {}),
-    ...(loadKind === "external" || needsWeight ? { externalUnit: "lb" as const } : {}),
+    ...(!isMP && loadKind === "external" ? { externalUnit: "lb" as const } : {}),
+    ...(isMP && loadKind === "external" ? { externalUnit: "lb" as const } : {}),
   }));
+
+  const effectiveAttributes: ExerciseAttributeKey[] | undefined = hasExplicitDefaultAttrs
+    ? (resolvedBuilderAttrs as ExerciseAttributeKey[])
+    : isMP
+      ? (["interval"] as ExerciseAttributeKey[])
+      : undefined;
 
   return {
     percent: starterPercent,
@@ -226,11 +280,14 @@ export function buildExerciseEntryDefaults(
     effortMode: isMP ? "MP" : meta.effortMode,
     ...(meta.deSubType && !isMP ? { deSubType: meta.deSubType } : {}),
     eTier: isMP ? 0 : meta.eTier,
-    fStruct: isMP ? (needsWeight ? Math.max(0.2, Math.min(meta.fStruct || 0.2, 0.5)) : 0) : meta.fStruct,
+    fStruct: isMP ? 0 : meta.fStruct,
     mTier: isMP ? 0.25 : meta.mTier,
     isUnilateral: meta.isUnilateral,
     implementCount: meta.implementCount,
     ...(meta.plyoRating !== undefined && !isMP ? { plyoRating: meta.plyoRating } : {}),
+    ...(effectiveAttributes && effectiveAttributes.length > 0
+      ? { attributes: effectiveAttributes }
+      : {}),
     sets,
   };
 }
@@ -1091,7 +1148,7 @@ function ExerciseCardRow({
   onRemoveRound,
   onCreateExercise,
   onEditExercise,
-  onSetDefaultEffort,
+  coachExerciseDefaults,
 }: {
   blockIndex: number;
   item: BlockItem;
@@ -1119,22 +1176,17 @@ function ExerciseCardRow({
     isUnilateral?: boolean;
     implementCount?: 1 | 2;
     plyoRating?: number | undefined;
+    attributes?: ExerciseAttributeKey[] | undefined;
     sets?: TrainingSet[];
   }) => void;
   onRemoveItem: () => void;
   onRemoveRound: (roundIdx: number) => void;
   onCreateExercise?: ((input: string | CreateCustomExerciseInput) => Exercise) | undefined;
   onEditExercise?: ((exerciseName: string) => void) | undefined;
-  onSetDefaultEffort?:
-    | ((
-        nameOrId: string,
-        defaultEffort: DefaultEffortLabel,
-        deSubType?: BuilderDeSubType | null,
-      ) => void)
-    | undefined;
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]> | undefined;
 }) {
   const [isDragOver, setIsDragOver] = useState(false);
-  const [defaultSavedToast, setDefaultSavedToast] = useState(false);
+  const [showMpAdvanced, setShowMpAdvanced] = useState(false);
 
   const resolvedMeta = resolveExerciseMetadataForBuilder(
     item.exercise,
@@ -1163,7 +1215,12 @@ function ExerciseCardRow({
       createdExercise && !exercises.some((e) => e.id === createdExercise.id)
         ? [...exercises, createdExercise]
         : exercises;
-    const defaults = buildExerciseEntryDefaults(nextName, lib, item.sets.length);
+    const defaults = buildExerciseEntryDefaults(
+      nextName,
+      lib,
+      item.sets.length,
+      coachExerciseDefaults,
+    );
     onUpdateItem({
       exercise: nextName,
       percent: defaults.percent,
@@ -1175,6 +1232,7 @@ function ExerciseCardRow({
       isUnilateral: defaults.isUnilateral,
       implementCount: defaults.implementCount,
       plyoRating: defaults.plyoRating,
+      attributes: defaults.attributes,
       effort: defaults.effort,
       sets: defaults.sets,
     });
@@ -1183,10 +1241,10 @@ function ExerciseCardRow({
   const changeLoadKind = (nextKind: LoadKind) => {
     const nextSets: TrainingSet[] = item.sets.map((s, sIdx) => {
       if (nextKind === "percent") {
-        const pct = s.percent ?? item.percent ?? 75;
+        const pct = s.percent ?? item.percent ?? null;
         return {
           ...s,
-          percent: pct,
+          ...(pct !== null ? { percent: pct } : { percent: null }),
           weight: null,
           weightSource: null,
           workSeconds: 0,
@@ -1196,10 +1254,11 @@ function ExerciseCardRow({
       }
       if (nextKind === "external") {
         const { percent: _p, ...rest } = s;
+        const keepManual = s.weightSource === "manual" && s.weight !== null;
         return {
           ...rest,
-          weight: s.weightSource === "manual" && s.weight !== null ? s.weight : 10,
-          weightSource: "manual",
+          weight: keepManual ? s.weight : null,
+          weightSource: keepManual ? "manual" : null,
           externalUnit: s.externalUnit ?? athleteUnit,
           workSeconds: 0,
           rir: projectRirFromIntensity(null, resolvedMeta.effortMode, s.reps, sIdx),
@@ -1230,7 +1289,7 @@ function ExerciseCardRow({
       };
     });
     onUpdateItem({
-      percent: nextKind === "percent" ? (item.percent ?? 75) : null,
+      percent: nextKind === "percent" ? (item.percent ?? null) : null,
       effort: buildEffortFromItem(resolvedMeta.effortMode, resolvedMeta.deSubType, nextKind),
       sets: nextSets,
     });
@@ -1249,20 +1308,31 @@ function ExerciseCardRow({
       deSubType = undefined;
       nextPercent = null;
       nextLoadKind = "time";
-      const keepWeight = exerciseRequiresWeight(item, savedExercise);
+      setShowMpAdvanced(false);
+      const defaultMpInterval =
+        DEFAULT_MP_WORK_SECONDS + (savedExercise?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS);
       nextSets = item.sets.map((s) => {
-        const { percent: _p, ...rest } = s;
-        const timing = normalizeWorkRestInterval(
-          s.workIntervalSec ?? s.workSeconds ?? DEFAULT_MP_WORK_SECONDS,
-          s.restIntervalSec ?? savedExercise?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS,
-        );
+        const {
+          percent: _p,
+          externalUnit: _u,
+          workIntervalSec: _wi,
+          restIntervalSec: _ri,
+          ...rest
+        } = s;
+        const nextInterval =
+          s.interval > 0
+            ? s.interval
+            : s.intervalSec && s.intervalSec > 0
+              ? s.intervalSec
+              : defaultMpInterval;
         return {
           ...rest,
           reps: Math.max(1, s.reps || 1),
-          weight: keepWeight ? s.weight : null,
-          weightSource: keepWeight ? (s.weightSource ?? null) : null,
-          ...(keepWeight ? { externalUnit: s.externalUnit ?? ("lb" as const) } : {}),
-          ...timing,
+          weight: null,
+          weightSource: null,
+          workSeconds: 0,
+          interval: nextInterval,
+          intervalSec: nextInterval,
           rir: 5,
           rirManual: false,
         };
@@ -1323,11 +1393,10 @@ function ExerciseCardRow({
         ? {
             eTier: 0,
             mTier: 0.25,
-            fStruct: exerciseRequiresWeight(item, savedExercise)
-              ? Math.max(0.2, Math.min(resolvedMeta.fStruct || 0.2, 0.5))
-              : 0,
+            fStruct: 0,
+            attributes: ["interval"] as ExerciseAttributeKey[],
           }
-        : {}),
+        : { attributes: undefined }),
       effort:
         val === "MP"
           ? "MP"
@@ -1343,6 +1412,11 @@ function ExerciseCardRow({
     /\bMP\b/.test(item.effort) ||
     /\bmovement\s*prep\b/i.test(item.effort);
 
+  const isMpIntervalOnly =
+    isMpMode &&
+    !showMpAdvanced &&
+    (!item.attributes || (item.attributes.length === 1 && item.attributes[0] === "interval"));
+
   const isIsoMode =
     !isMpMode &&
     resolvedMeta.effortMode === "RE" &&
@@ -1357,11 +1431,13 @@ function ExerciseCardRow({
         : resolvedMeta.effortMode;
 
   const isWorkRestTime =
+    !isMpIntervalOnly &&
     loadKind === "time" &&
-    (isMpMode || item.sets.some((s) => (s.restIntervalSec ?? 0) > 0));
+    item.sets.some((s) => (s.restIntervalSec ?? 0) > 0);
 
-  const tableRowModeClass =
-    loadKind === "percent"
+  const tableRowModeClass = isMpIntervalOnly
+    ? "mode-interval-only"
+    : loadKind === "percent"
       ? "mode-percent"
       : isWorkRestTime
         ? requiresWeightCol
@@ -1370,25 +1446,6 @@ function ExerciseCardRow({
         : requiresWeightCol
           ? "mode-external"
           : "mode-simple";
-
-  const mapEffortValueToLibraryDefault = (): {
-    defaultEffort: DefaultEffortLabel;
-    deSubType: BuilderDeSubType | null;
-  } => {
-    if (effortSelectValue === "MP") return { defaultEffort: "Movement Prep (MP)", deSubType: null };
-    if (effortSelectValue === "ME") return { defaultEffort: "Max Effort (ME)", deSubType: null };
-    if (effortSelectValue === "ISOMETRIC") {
-      return { defaultEffort: "Isometric / Mobility", deSubType: null };
-    }
-    if (
-      effortSelectValue === "DE_loaded" ||
-      effortSelectValue === "DE_plyo" ||
-      effortSelectValue === "DE_ballistic"
-    ) {
-      return { defaultEffort: "Dynamic Effort (DE)", deSubType: effortSelectValue };
-    }
-    return { defaultEffort: "Repetition Effort (RE)", deSubType: null };
-  };
 
   const canDropHere =
     dragState?.kind === "exercise" &&
@@ -1494,20 +1551,22 @@ function ExerciseCardRow({
       </div>
 
       <div className="builder-exercise-meta-grid">
-        <label className="builder-compact-field">
-          <span>Load type</span>
-          <select
-            className="input h-8 text-[11px]"
-            aria-label={`${item.exercise} load type`}
-            value={loadKind}
-            onChange={(e) => changeLoadKind(e.target.value as LoadKind)}
-          >
-            <option value="percent">% of 1RM</option>
-            <option value="external">External lb/kg</option>
-            <option value="reps">Reps / Bodyweight</option>
-            <option value="time">Timed Hold</option>
-          </select>
-        </label>
+        {!isMpIntervalOnly && (
+          <label className="builder-compact-field">
+            <span>Load type</span>
+            <select
+              className="input h-8 text-[11px]"
+              aria-label={`${item.exercise} load type`}
+              value={loadKind}
+              onChange={(e) => changeLoadKind(e.target.value as LoadKind)}
+            >
+              <option value="percent">% of 1RM (optional)</option>
+              <option value="external">External lb/kg (optional)</option>
+              <option value="reps">Reps / Bodyweight</option>
+              <option value="time">Timed Hold</option>
+            </select>
+          </label>
+        )}
 
         <div className="builder-compact-field">
           <span>Effort level</span>
@@ -1526,99 +1585,92 @@ function ExerciseCardRow({
               <option value="MP">Movement Prep (MP)</option>
               <option value="ISOMETRIC">Isometric / Mobility</option>
             </select>
-            <button
-              type="button"
-              className={`builder-set-default-btn ${defaultSavedToast ? "saved" : ""}`}
-              aria-label={`Set ${item.exercise} effort as default`}
-              title="Save this effort level as the default in Exercise Library"
-              onClick={() => {
-                const { defaultEffort, deSubType } = mapEffortValueToLibraryDefault();
-                onSetDefaultEffort?.(item.exercise, defaultEffort, deSubType);
-                setDefaultSavedToast(true);
-                setTimeout(() => setDefaultSavedToast(false), 2000);
-              }}
-            >
-              {defaultSavedToast ? (
-                <>
-                  <Check size={11} />
-                  Saved
-                </>
-              ) : (
-                "Set as default"
-              )}
-            </button>
+            {isMpMode && (
+              <button
+                type="button"
+                className="builder-set-default-btn"
+                aria-expanded={showMpAdvanced}
+                onClick={() => setShowMpAdvanced((prev) => !prev)}
+              >
+                {showMpAdvanced ? "Interval only" : "Advanced"}
+              </button>
+            )}
           </div>
         </div>
 
-        <label className="builder-compact-field">
-          <span>E-Tier</span>
-          <select
-            className="input h-8 text-[11px]"
-            aria-label={`${item.exercise} E tier`}
-            value={String(resolvedMeta.eTier)}
-            onChange={(e) => onUpdateItem({ eTier: Number(e.target.value) })}
-          >
-            <option value="1.4">1.40 · Lower Bilateral</option>
-            <option value="1.2">1.20 · Lower Unilateral</option>
-            <option value="1">1.00 · Upper Unsupported</option>
-            <option value="0.85">0.85 · Upper Supported</option>
-            <option value="0.6">0.60 · Lower Isolation</option>
-            <option value="0.45">0.45 · Upper Isolation</option>
-            <option value="0.4">0.40 · Core</option>
-            <option value="0">0.00 · Prep / Mobility</option>
-          </select>
-        </label>
+        {!isMpIntervalOnly && (
+          <>
+            <label className="builder-compact-field">
+              <span>E-Tier</span>
+              <select
+                className="input h-8 text-[11px]"
+                aria-label={`${item.exercise} E tier`}
+                value={String(resolvedMeta.eTier)}
+                onChange={(e) => onUpdateItem({ eTier: Number(e.target.value) })}
+              >
+                <option value="1.4">1.40 · Lower Bilateral</option>
+                <option value="1.2">1.20 · Lower Unilateral</option>
+                <option value="1">1.00 · Upper Unsupported</option>
+                <option value="0.85">0.85 · Upper Supported</option>
+                <option value="0.6">0.60 · Lower Isolation</option>
+                <option value="0.45">0.45 · Upper Isolation</option>
+                <option value="0.4">0.40 · Core</option>
+                <option value="0">0.00 · Prep / Mobility</option>
+              </select>
+            </label>
 
-        <label className="builder-compact-field">
-          <span>M-Tier</span>
-          <select
-            className="input h-8 text-[11px]"
-            aria-label={`${item.exercise} M tier`}
-            value={String(resolvedMeta.mTier)}
-            onChange={(e) => onUpdateItem({ mTier: Number(e.target.value) })}
-          >
-            <option value="1.35">1.35 · Lower Compound</option>
-            <option value="1.2">1.20 · Lower Unilateral</option>
-            <option value="1">1.00 · Upper Compound</option>
-            <option value="0.65">0.65 · Lower Isolation</option>
-            <option value="0.45">0.45 · Upper Isolation</option>
-            <option value="0.2">0.20 · Core</option>
-            <option value="0.25">0.25/m · Prep / Mobility</option>
-          </select>
-        </label>
+            <label className="builder-compact-field">
+              <span>M-Tier</span>
+              <select
+                className="input h-8 text-[11px]"
+                aria-label={`${item.exercise} M tier`}
+                value={String(resolvedMeta.mTier)}
+                onChange={(e) => onUpdateItem({ mTier: Number(e.target.value) })}
+              >
+                <option value="1.35">1.35 · Lower Compound</option>
+                <option value="1.2">1.20 · Lower Unilateral</option>
+                <option value="1">1.00 · Upper Compound</option>
+                <option value="0.65">0.65 · Lower Isolation</option>
+                <option value="0.45">0.45 · Upper Isolation</option>
+                <option value="0.2">0.20 · Core</option>
+                <option value="0.25">0.25/m · Prep / Mobility</option>
+              </select>
+            </label>
 
-        {effortSelectValue === "DE_plyo" && (
-          <label className="builder-compact-field">
-            <span>Plyo</span>
-            <input
-              className="input h-8 text-[11px]"
-              type="number"
-              min="0"
-              max="5"
-              step="0.02"
-              aria-label={`${item.exercise} plyo rating`}
-              value={resolvedMeta.plyoRating ?? 0.38}
-              onChange={(e) => onUpdateItem({ plyoRating: Number(e.target.value) })}
-            />
-          </label>
+            {effortSelectValue === "DE_plyo" && (
+              <label className="builder-compact-field">
+                <span>Plyo</span>
+                <input
+                  className="input h-8 text-[11px]"
+                  type="number"
+                  min="0"
+                  max="5"
+                  step="0.02"
+                  aria-label={`${item.exercise} plyo rating`}
+                  value={resolvedMeta.plyoRating ?? 0.38}
+                  onChange={(e) => onUpdateItem({ plyoRating: Number(e.target.value) })}
+                />
+              </label>
+            )}
+
+            <label className="builder-uni-toggle">
+              <input
+                type="checkbox"
+                checked={resolvedMeta.isUnilateral}
+                aria-label={`Unilateral ${item.exercise}`}
+                onChange={(e) => onUpdateItem({ isUnilateral: e.target.checked })}
+              />
+              <span>{resolvedMeta.isUnilateral ? "Unilateral" : "Bilateral"}</span>
+            </label>
+          </>
         )}
-
-        <label className="builder-uni-toggle">
-          <input
-            type="checkbox"
-            checked={resolvedMeta.isUnilateral}
-            aria-label={`Unilateral ${item.exercise}`}
-            onChange={(e) => onUpdateItem({ isUnilateral: e.target.checked })}
-          />
-          <span>{resolvedMeta.isUnilateral ? "Unilateral" : "Bilateral"}</span>
-        </label>
       </div>
 
       <div className="sets-scroll">
         <div className={`builder-set-table-row header ${tableRowModeClass}`}>
           <span>{isCircuit || hasBlockInterval ? "RND" : "SET"}</span>
-          {loadKind === "percent" && <span>% 1RM</span>}
-          {loadKind === "percent" && (
+          {!isMpIntervalOnly && loadKind === "percent" && <span>% 1RM</span>}
+          {!isMpIntervalOnly && loadKind === "percent" && (
             <span
               title={
                 resolvedMeta.implementCount === 2 ? "Per-implement weight (2× implement)" : undefined
@@ -1627,7 +1679,7 @@ function ExerciseCardRow({
               EST ({athleteUnit}){implHint}
             </span>
           )}
-          {requiresWeightCol && (
+          {!isMpIntervalOnly && requiresWeightCol && (
             <span
               title={
                 resolvedMeta.implementCount === 2 ? "Per-implement weight (2× implement)" : undefined
@@ -1636,11 +1688,11 @@ function ExerciseCardRow({
               WEIGHT{implHint}
             </span>
           )}
-          {requiresWeightCol && <span>UNIT</span>}
-          <span>{loadKind === "time" ? "WORK (S)" : "REPS"}</span>
-          {isWorkRestTime && <span>REST (S)</span>}
-          {!isWorkRestTime && <span>RIR</span>}
-          <span>{isWorkRestTime ? "INT (S)" : "TIMER"}</span>
+          {!isMpIntervalOnly && requiresWeightCol && <span>UNIT</span>}
+          {!isMpIntervalOnly && <span>{loadKind === "time" ? "WORK (S)" : "REPS"}</span>}
+          {!isMpIntervalOnly && isWorkRestTime && <span>REST (S)</span>}
+          {!isMpIntervalOnly && !isWorkRestTime && <span>RIR</span>}
+          <span>{isMpIntervalOnly ? "INT (S)" : isWorkRestTime ? "INT (S)" : "TIMER"}</span>
           <span />
         </div>
         {item.sets.map((set, setIdx) => {
@@ -1669,57 +1721,82 @@ function ExerciseCardRow({
                 {setIdx + 1}
               </span>
 
-              {loadKind === "percent" && (
-                <input
-                  aria-label={`${item.exercise} set ${setIdx + 1} percent`}
-                  className="input h-8 text-[11px] tabular-nums"
-                  type="number"
-                  inputMode="decimal"
-                  enterKeyHint="done"
-                  autoComplete="off"
-                  min="20"
-                  max="120"
-                  step="2.5"
-                  value={effPct ?? ""}
-                  onChange={(e) => {
-                    const nextPct = e.target.value === "" ? null : Number(e.target.value);
-                    const updatedTargetSets = item.sets.map((s, j) =>
-                      j === setIdx
-                        ? {
-                            ...s,
-                            percent: nextPct,
-                            weight: null,
-                            weightSource: null,
-                          }
-                        : s,
-                    );
-                    const numeric = updatedTargetSets
-                      .map((s) => (s.percent !== undefined ? s.percent : item.percent))
-                      .filter((p): p is number => p !== null);
-                    const nextMaxPct = numeric.length ? Math.max(...numeric) : null;
-                    const nextSets = updatedTargetSets.map((s, j) => {
-                      if (isSetRirManual(s)) return s;
-                      return {
-                        ...s,
-                        rir: resolveAutoProjectedRir(
-                          s,
-                          resolvedMeta.effortMode,
-                          nextMaxPct,
-                          j,
-                          athleteMax ?? null,
-                        ),
-                        rirManual: false,
-                      };
-                    });
-                    onUpdateItem({
-                      percent: nextMaxPct,
-                      sets: nextSets,
-                    });
-                  }}
-                />
+              {!isMpIntervalOnly && loadKind === "percent" && (
+                <div className="flex items-center gap-0.5 min-w-0">
+                  <input
+                    aria-label={`${item.exercise} set ${setIdx + 1} percent`}
+                    className="input h-8 text-[11px] tabular-nums min-w-0"
+                    type="number"
+                    inputMode="decimal"
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    min="0"
+                    max="150"
+                    step="2.5"
+                    placeholder="Optional"
+                    value={effPct ?? ""}
+                    onChange={(e) => {
+                      const nextPct = e.target.value === "" ? null : Number(e.target.value);
+                      const updatedTargetSets = item.sets.map((s, j) =>
+                        j === setIdx
+                          ? {
+                              ...s,
+                              percent: nextPct,
+                              weight: null,
+                              weightSource: null,
+                            }
+                          : s,
+                      );
+                      const numeric = updatedTargetSets
+                        .map((s) => (s.percent !== undefined ? s.percent : item.percent))
+                        .filter((p): p is number => p !== null);
+                      const nextMaxPct = numeric.length ? Math.max(...numeric) : null;
+                      const nextSets = updatedTargetSets.map((s, j) => {
+                        if (isSetRirManual(s)) return s;
+                        return {
+                          ...s,
+                          rir: resolveAutoProjectedRir(
+                            s,
+                            resolvedMeta.effortMode,
+                            nextMaxPct,
+                            j,
+                            athleteMax ?? null,
+                          ),
+                          rirManual: false,
+                        };
+                      });
+                      onUpdateItem({
+                        percent: nextMaxPct,
+                        sets: nextSets,
+                      });
+                    }}
+                  />
+                  {effPct !== null && (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground px-1 h-7 shrink-0"
+                      aria-label={`Clear %1RM for ${item.exercise} set ${setIdx + 1}`}
+                      title="Clear %1RM"
+                      onClick={() => {
+                        const updatedTargetSets = item.sets.map((s, j) =>
+                          j === setIdx
+                            ? { ...s, percent: null, weight: null, weightSource: null }
+                            : s,
+                        );
+                        const numeric = updatedTargetSets
+                          .map((s) => (s.percent !== undefined ? s.percent : item.percent))
+                          .filter((p): p is number => p !== null);
+                        const nextMaxPct = numeric.length ? Math.max(...numeric) : null;
+                        onUpdateItem({ percent: nextMaxPct, sets: updatedTargetSets });
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
               )}
 
-              {loadKind === "percent" && (
+              {!isMpIntervalOnly && loadKind === "percent" && (
                 <span className="text-[11px] tabular-nums text-muted-foreground truncate">
                   {computedWeight !== null
                     ? `${computedWeight} ${athleteUnit}`
@@ -1729,46 +1806,65 @@ function ExerciseCardRow({
                 </span>
               )}
 
-              {requiresWeightCol && (
-                <input
-                  aria-label={`${item.exercise} set ${setIdx + 1} weight`}
-                  className="input h-8 text-[11px] tabular-nums"
-                  type="number"
-                  inputMode="decimal"
-                  enterKeyHint="done"
-                  autoComplete="off"
-                  min="0"
-                  step="0.5"
-                  placeholder="Open"
-                  value={set.weight ?? ""}
-                  onChange={(e) => {
-                    const nextWeight = e.target.value === "" ? null : Number(e.target.value);
-                    onUpdateItem({
-                      sets: item.sets.map((s, j) => {
-                        if (j !== setIdx) return s;
-                        const updated: TrainingSet = {
-                          ...s,
-                          weight: nextWeight,
-                          weightSource: nextWeight === null ? null : "manual",
-                        };
-                        if (!isSetRirManual(updated)) {
-                          updated.rir = resolveAutoProjectedRir(
-                            updated,
-                            resolvedMeta.effortMode,
-                            item.percent,
-                            j,
-                            athleteMax ?? null,
-                          );
-                          updated.rirManual = false;
-                        }
-                        return updated;
-                      }),
-                    });
-                  }}
-                />
+              {!isMpIntervalOnly && requiresWeightCol && (
+                <div className="flex items-center gap-0.5 min-w-0">
+                  <input
+                    aria-label={`${item.exercise} set ${setIdx + 1} weight`}
+                    className="input h-8 text-[11px] tabular-nums min-w-0"
+                    type="number"
+                    inputMode="decimal"
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    min="0"
+                    step="0.5"
+                    placeholder="Optional"
+                    value={set.weight ?? ""}
+                    onChange={(e) => {
+                      const nextWeight = e.target.value === "" ? null : Number(e.target.value);
+                      onUpdateItem({
+                        sets: item.sets.map((s, j) => {
+                          if (j !== setIdx) return s;
+                          const updated: TrainingSet = {
+                            ...s,
+                            weight: nextWeight,
+                            weightSource: nextWeight === null ? null : "manual",
+                          };
+                          if (!isSetRirManual(updated)) {
+                            updated.rir = resolveAutoProjectedRir(
+                              updated,
+                              resolvedMeta.effortMode,
+                              item.percent,
+                              j,
+                              athleteMax ?? null,
+                            );
+                            updated.rirManual = false;
+                          }
+                          return updated;
+                        }),
+                      });
+                    }}
+                  />
+                  {set.weight !== null && (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground px-1 h-7 shrink-0"
+                      aria-label={`Clear weight for ${item.exercise} set ${setIdx + 1}`}
+                      title="Clear weight"
+                      onClick={() =>
+                        onUpdateItem({
+                          sets: item.sets.map((s, j) =>
+                            j === setIdx ? { ...s, weight: null, weightSource: null } : s,
+                          ),
+                        })
+                      }
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
               )}
 
-              {requiresWeightCol && (
+              {!isMpIntervalOnly && requiresWeightCol && (
                 <select
                   aria-label={`${item.exercise} set ${setIdx + 1} unit`}
                   className="input h-8 text-[11px] px-1"
@@ -1787,7 +1883,7 @@ function ExerciseCardRow({
                 </select>
               )}
 
-              {loadKind === "time" ? (
+              {!isMpIntervalOnly && (loadKind === "time" ? (
                 <input
                   aria-label={`${item.exercise} set ${setIdx + 1} work`}
                   className="input h-8 text-[11px] tabular-nums"
@@ -1852,9 +1948,9 @@ function ExerciseCardRow({
                     });
                   }}
                 />
-              )}
+              ))}
 
-              {isWorkRestTime ? (
+              {!isMpIntervalOnly && (isWorkRestTime ? (
                 <input
                   aria-label={`${item.exercise} set ${setIdx + 1} rest interval`}
                   className="input h-8 text-[11px] tabular-nums"
@@ -1933,7 +2029,7 @@ function ExerciseCardRow({
                     Auto
                   </button>
                 </div>
-              )}
+              ))}
 
               {hasBlockInterval || isCircuit ? (
                 <span className="text-[10px] text-muted-foreground tabular-nums truncate">
@@ -1962,14 +2058,16 @@ function ExerciseCardRow({
                   onChange={(e) => {
                     const rest = Math.max(0, Number(e.target.value));
                     onUpdateItem({
-                      sets: item.sets.map((s, j) => (j === setIdx ? { ...s, interval: rest } : s)),
+                      sets: item.sets.map((s, j) =>
+                        j === setIdx ? { ...s, interval: rest, intervalSec: rest } : s,
+                      ),
                     });
                   }}
                 />
               )}
 
               <div className="flex items-center gap-0.5">
-                {(() => {
+                {!isMpIntervalOnly && (() => {
                   const testMode = resolveSetTestMode(set);
                   const testMeta = SET_TEST_MODE_OPTIONS.find((o) => o.value === testMode);
                   return (
@@ -2049,7 +2147,7 @@ function StructuredBlockCard({
   onRemove,
   onCreateExercise,
   onEditExercise,
-  onSetDefaultEffort,
+  coachExerciseDefaults,
 }: {
   block: Block;
   index: number;
@@ -2071,13 +2169,7 @@ function StructuredBlockCard({
   onRemove: () => void;
   onCreateExercise?: ((input: string | CreateCustomExerciseInput) => Exercise) | undefined;
   onEditExercise?: ((exerciseName: string) => void) | undefined;
-  onSetDefaultEffort?:
-    | ((
-        nameOrId: string,
-        defaultEffort: DefaultEffortLabel,
-        deSubType?: BuilderDeSubType | null,
-      ) => void)
-    | undefined;
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]> | undefined;
 }) {
   const [isBlockDragOver, setIsBlockDragOver] = useState(false);
   const [savingTemplate, setSavingTemplate] = useState(false);
@@ -2340,7 +2432,7 @@ function StructuredBlockCard({
       createdExercise && !exercises.some((e) => e.id === createdExercise.id)
         ? [...exercises, createdExercise]
         : exercises;
-    const defaults = buildExerciseEntryDefaults(cleanName, lib, roundCount);
+    const defaults = buildExerciseEntryDefaults(cleanName, lib, roundCount, coachExerciseDefaults);
     const newSub = newSubExercise(cleanName, roundCount);
     newSub.percent = defaults.percent;
     newSub.effortMode = defaults.effortMode;
@@ -2351,6 +2443,7 @@ function StructuredBlockCard({
     newSub.mTier = defaults.mTier;
     newSub.isUnilateral = defaults.isUnilateral;
     newSub.implementCount = defaults.implementCount;
+    if (defaults.attributes) newSub.attributes = defaults.attributes;
     newSub.effort = defaults.effort;
     newSub.sets = defaults.sets;
     onChange({
@@ -2785,7 +2878,7 @@ function StructuredBlockCard({
               onRemoveRound={removeRound}
               onCreateExercise={onCreateExercise}
               onEditExercise={onEditExercise}
-              onSetDefaultEffort={onSetDefaultEffort}
+              coachExerciseDefaults={coachExerciseDefaults}
             />
           );
         })}
@@ -2961,8 +3054,9 @@ export function WorkoutBuilderPanel({
   onSaveBlockTemplate,
   onCopyBlockToClipboard,
   onCreateExercise,
-  onSaveExercise,
-  onSetDefaultEffort,
+  coachExerciseDefaults = {},
+  onSaveCoachDefaults,
+  onResetCoachDefaults,
 }: {
   value: Workout | "new";
   athletes: Athlete[];
@@ -2976,12 +3070,14 @@ export function WorkoutBuilderPanel({
   onSaveBlockTemplate?: (saved: SavedBlock) => void;
   onCopyBlockToClipboard?: (block: Block) => void;
   onCreateExercise?: (input: string | CreateCustomExerciseInput) => Exercise;
-  onSaveExercise?: (exercise: Exercise) => void;
-  onSetDefaultEffort?: (
-    nameOrId: string,
-    defaultEffort: DefaultEffortLabel,
-    deSubType?: BuilderDeSubType | null,
-  ) => void;
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>;
+  onSaveCoachDefaults?: (
+    exerciseId: string,
+    tokens: CoachExerciseAttributeToken[],
+  ) => Promise<{ ok: boolean; error: string | null }> | void;
+  onResetCoachDefaults?: (
+    exerciseId: string,
+  ) => Promise<{ ok: boolean; error: string | null }> | void;
 }) {
   const [localSavedBlocks, setLocalSavedBlocks] = useState<SavedBlock[]>(() => savedBlocks);
   const activeSavedBlocks = onSaveBlockTemplate ? savedBlocks : localSavedBlocks;
@@ -3106,7 +3202,7 @@ export function WorkoutBuilderPanel({
     setForm((prev) => {
       const lastWorkIdx = [...prev.blocks].reverse().findIndex((b) => !isRestBlock(b));
       if (lastWorkIdx === -1) {
-        const defaults = buildExerciseEntryDefaults(clean, lib, 3);
+        const defaults = buildExerciseEntryDefaults(clean, lib, 3, coachExerciseDefaults);
         const fresh = makeDefaultWorkBlock(0, clean);
         fresh.effortMode = defaults.effortMode;
         if (defaults.deSubType) fresh.deSubType = defaults.deSubType;
@@ -3115,6 +3211,7 @@ export function WorkoutBuilderPanel({
         fresh.mTier = defaults.mTier;
         fresh.isUnilateral = defaults.isUnilateral;
         fresh.percent = defaults.percent;
+        if (defaults.attributes) fresh.attributes = defaults.attributes;
         fresh.effort = defaults.effort;
         fresh.sets = defaults.sets;
         return { ...prev, blocks: [...prev.blocks, fresh] };
@@ -3122,7 +3219,7 @@ export function WorkoutBuilderPanel({
       const targetIndex = prev.blocks.length - 1 - lastWorkIdx;
       const targetBlock = prev.blocks[targetIndex]!;
       const rounds = Math.max(1, targetBlock.sets.length);
-      const defaults = buildExerciseEntryDefaults(clean, lib, rounds);
+      const defaults = buildExerciseEntryDefaults(clean, lib, rounds, coachExerciseDefaults);
       const newSub = newSubExercise(clean, rounds);
       newSub.percent = defaults.percent;
       newSub.effortMode = defaults.effortMode;
@@ -3131,6 +3228,7 @@ export function WorkoutBuilderPanel({
       newSub.eTier = defaults.eTier;
       newSub.mTier = defaults.mTier;
       newSub.isUnilateral = defaults.isUnilateral;
+      if (defaults.attributes) newSub.attributes = defaults.attributes;
       newSub.effort = defaults.effort;
       newSub.sets = defaults.sets;
       return {
@@ -3403,7 +3501,7 @@ export function WorkoutBuilderPanel({
                     onSaveTemplate={(name) => handleSaveTemplate(block, name)}
                     onCreateExercise={handleCreateExercise}
                     onEditExercise={openEditExerciseModal}
-                    onSetDefaultEffort={onSetDefaultEffort}
+                    coachExerciseDefaults={coachExerciseDefaults}
                     onRemove={() =>
                       setForm((prev) => ({
                         ...prev,
@@ -3554,32 +3652,15 @@ export function WorkoutBuilderPanel({
       {editingLibraryExercise && (
         <ExerciseEditorModal
           value={editingLibraryExercise}
-          existingExercises={effectiveExercises}
+          coachOverride={coachExerciseDefaults[editingLibraryExercise.id] ?? null}
           onClose={() => setEditingLibraryExercise(null)}
-          onSave={(draft) => {
-            const updated: Exercise = {
-              ...editingLibraryExercise,
-              name: draft.name.trim(),
-              category: draft.category,
-              defaultEffort: draft.defaultEffort,
-              loadBasis: draft.loadBasis,
-              eTier: draft.eTier,
-              mTier: draft.mTier,
-              isUnilateral: draft.isUnilateral,
-              plyoRating: draft.plyoRating,
-              bodyweightFactor: draft.bodyweightFactor,
-              ...(draft.videoUrl?.trim() ? { videoUrl: draft.videoUrl.trim() } : {}),
-              ...(draft.deSubType ? { deSubType: draft.deSubType } : {}),
-            };
-            if (!draft.videoUrl?.trim()) delete updated.videoUrl;
-            if (!draft.deSubType) delete updated.deSubType;
-            onSaveExercise?.(updated);
-            setLocalExercises((prev) => {
-              const idx = prev.findIndex((e) => e.id === updated.id);
-              return idx >= 0 ? prev.map((e, i) => (i === idx ? updated : e)) : [...prev, updated];
-            });
+          onSaveCoachDefaults={async (exerciseId, tokens) => {
+            const res = await onSaveCoachDefaults?.(exerciseId, tokens);
+            if (res && !res.ok) return res;
             setEditingLibraryExercise(null);
+            return { ok: true, error: null };
           }}
+          onResetCoachDefaults={onResetCoachDefaults}
         />
       )}
     </form>

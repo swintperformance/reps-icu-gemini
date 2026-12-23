@@ -132,6 +132,7 @@ function seedTables(role: "coach" | "athlete" | "both"): Record<string, Row[]> {
     workout_library,
     scheduled_workouts,
     max_review_queue: [],
+    coach_exercise_defaults: [],
   };
 }
 
@@ -149,8 +150,9 @@ export function createMockSupabase(initialRole: "coach" | "athlete" | "both" = "
 
   const makeQuery = (table: string) => {
     const filters: Array<(row: Row) => boolean> = [];
-    let pendingOp: "select" | "insert" | "update" | "delete" = "select";
+    let pendingOp: "select" | "insert" | "update" | "upsert" | "delete" = "select";
     let pendingPayload: Row | Row[] | null = null;
+    let pendingOnConflict: string | null = null;
     let maxRows: number | null = null;
 
     const execute = (): Row[] => {
@@ -163,6 +165,25 @@ export function createMockSupabase(initialRole: "coach" | "athlete" | "both" = "
           return row;
         });
         return inserted;
+      }
+      if (pendingOp === "upsert" && pendingPayload) {
+        const items = Array.isArray(pendingPayload) ? pendingPayload : [pendingPayload];
+        const conflictCols = pendingOnConflict
+          ? pendingOnConflict.split(",").map((c) => c.trim()).filter(Boolean)
+          : ["id"];
+        return items.map((item) => {
+          const existingIdx = list.findIndex((row) =>
+            conflictCols.every((col) => row[col] !== undefined && row[col] === item[col]),
+          );
+          if (existingIdx >= 0) {
+            const updated = { ...list[existingIdx], ...item };
+            list[existingIdx] = updated;
+            return updated;
+          }
+          const created = { id: (item["id"] as string | undefined) ?? `mock-${nextId++}`, ...item };
+          list.push(created);
+          return created;
+        });
       }
       const matched = list.filter((row) => filters.every((fn) => fn(row)));
       if (pendingOp === "update" && pendingPayload && !Array.isArray(pendingPayload)) {
@@ -197,9 +218,10 @@ export function createMockSupabase(initialRole: "coach" | "athlete" | "both" = "
         pendingPayload = payload;
         return builder;
       },
-      upsert: (payload: Row) => {
-        pendingOp = "insert";
+      upsert: (payload: Row | Row[], options?: { onConflict?: string }) => {
+        pendingOp = "upsert";
         pendingPayload = payload;
+        pendingOnConflict = options?.onConflict ?? null;
         return builder;
       },
       delete: () => {

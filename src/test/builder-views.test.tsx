@@ -4,7 +4,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/components/auth-context";
 import { BlockLibraryView } from "@/components/block-library-view";
-import { ExerciseEditorModal } from "@/components/exercise-library-view";
+import { ExerciseEditorModal, ExerciseLibraryView } from "@/components/exercise-library-view";
 import { PendingOneRmReviewsPanel } from "@/components/pending-reviews-panel";
 import { ProgramBuilderWorkspace } from "@/components/program-builder-views";
 import { SessionBlocks } from "@/components/session-blocks";
@@ -991,12 +991,20 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
     fireEvent.blur(rirInput);
     expect(rirInput.value).toBe("1");
 
-    // 4. Switch to Movement Prep (MP) -> defaults to Work/Rest Interval mode (Time, Int, Rest) and keeps Weight column since Back Squat has 1RM load basis
+    // 4. Switch to Movement Prep (MP) -> defaults strictly to interval-only (Int)
     fireEvent.change(effortSelect, { target: { value: "movement" } });
-    expect(within(setsHead).getByText("Time")).toBeInTheDocument();
     expect(within(setsHead).getByText("Int")).toBeInTheDocument();
-    expect(within(setsHead).getByText("Rest")).toBeInTheDocument();
+    expect(within(setsHead).queryByText("Time")).toBeNull();
+    expect(within(setsHead).queryByText("Rest")).toBeNull();
+    expect(within(setsHead).queryByText("Weight")).toBeNull();
+    expect(within(setsHead).queryByText("%1RM")).toBeNull();
+    expect(within(setsHead).queryByText("Reps")).toBeNull();
+
+    // Coach can still toggle advanced fields (e.g., Weight) back on via +Attr, and remove them again
+    fireEvent.click(screen.getByTestId("week-ex-attr-opt-0-0-0-weight"));
     expect(within(setsHead).getByText("Weight")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("week-ex-attr-opt-0-0-0-weight"));
+    expect(within(setsHead).queryByText("Weight")).toBeNull();
 
     // Switch back to Max Effort -> restores %1RM & Reps
     fireEvent.change(effortSelect, { target: { value: "max_effort" } });
@@ -1082,9 +1090,6 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
             setExercisesState((prev) => [...prev, created]);
             return created;
           }}
-          onSaveExercise={(updated) =>
-            setExercisesState((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
-          }
           onChangeProgram={setProg}
           onEditWorkout={() => undefined}
         />
@@ -1126,9 +1131,10 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
 
     expect(within(day2Col).getByText("Depth Drop Plyo")).toBeInTheDocument();
 
-    // 4. Verify Block Edit pencil button opens ExerciseEditorModal inside builder
+    // 4. Verify Block Edit pencil button opens locked ExerciseEditorModal inside builder
     fireEvent.click(screen.getByTestId("prog-ex-edit-0-0-0"));
-    expect(screen.getByText(/Edit exercise · Back Squat/i)).toBeInTheDocument();
+    expect(screen.getByTestId("locked-formula-metrics")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Default Attributes" })).toBeInTheDocument();
   });
 
   it("renders BlockLibraryView with search, create/duplicate/delete, and AssignDialog day mapping", async () => {
@@ -1324,7 +1330,7 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
     expect(overlaySwitch).toHaveAttribute("aria-checked", "false");
   });
 
-  it("supports SessionBlocks per-set RIR tap override, ephemeral null-1RM Session e1RM, and ExerciseEditorModal Implements (1|2)", () => {
+  it("supports SessionBlocks per-set RIR tap override, ephemeral null-1RM Session e1RM, and locked ExerciseEditorModal with coach Default Attributes", async () => {
     const workout = cloneWorkout(sampleWorkouts[0]!);
     workout.blocks = [workout.blocks[0]!];
     const noMaxAthlete = { ...sampleAthletes[0]!, maxes: {} };
@@ -1362,23 +1368,52 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
     fireEvent.change(rirOverrideInput, { target: { value: "2" } });
     expect(screen.getByText(/Session e1RM: .* \(session-only\)/i)).toBeInTheDocument();
 
-    // ExerciseEditorModal exposes Implements 1|2 selector and saves implementCount: 2
-    const saveExSpy = vi.fn();
-    render(
+    // ExerciseEditorModal locks all formula metrics (read-only) and saves/resets Default Attributes only
+    const saveDefaultsSpy = vi.fn();
+    const resetDefaultsSpy = vi.fn();
+    const targetEx = sampleExercises[0]!;
+    const { unmount: unmountModal } = render(
       <ExerciseEditorModal
-        value="new"
-        existingExercises={sampleExercises}
+        value={targetEx}
+        coachOverride={["weight", "reps"]}
         onClose={() => undefined}
-        onSave={saveExSpy}
+        onSaveCoachDefaults={saveDefaultsSpy}
+        onResetCoachDefaults={resetDefaultsSpy}
       />,
     );
-    fireEvent.change(screen.getByLabelText("Exercise name"), {
-      target: { value: "Dumbbell Snatch" },
+    expect(screen.queryByLabelText("Implements")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("E-Tier")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("M-Tier")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Default effort level")).not.toBeInTheDocument();
+    expect(screen.getByTestId("locked-formula-metrics")).toBeInTheDocument();
+    expect(screen.getByTestId("default-attributes-source")).toHaveTextContent("Coach override");
+
+    fireEvent.click(screen.getByLabelText("Default attribute interval"));
+    fireEvent.click(screen.getByRole("button", { name: "Save default attributes" }));
+    expect(saveDefaultsSpy).toHaveBeenCalledWith(targetEx.id, ["interval", "weight", "reps"]);
+
+    const resetBtn = screen.getByRole("button", { name: "Reset to bank default" });
+    await vi.waitFor(() => {
+      expect(resetBtn).not.toBeDisabled();
     });
-    fireEvent.change(screen.getByLabelText("Implements"), { target: { value: "2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create exercise" }));
-    expect(saveExSpy).toHaveBeenCalledTimes(1);
-    expect(saveExSpy.mock.calls[0]?.[0]?.implementCount).toBe(2);
+    fireEvent.click(resetBtn);
+    expect(resetDefaultsSpy).toHaveBeenCalledWith(targetEx.id);
+    unmountModal();
+
+    // ExerciseLibraryView removes public.exercises mutation buttons (Duplicate / Delete / Create custom)
+    render(
+      <ExerciseLibraryView
+        exercises={sampleExercises}
+        coachExerciseDefaults={{ [targetEx.id]: ["weight", "reps"] }}
+        editorTarget={null}
+        onOpenEditor={() => undefined}
+        onCloseEditor={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Duplicate /i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete /i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Create custom exercise/i })).not.toBeInTheDocument();
+    expect(screen.getByText("Coach override")).toBeInTheDocument();
   });
 
   it("recalculates Final RIR immediately on %1RM changes and keeps the RIR box visible & populated when clicking Auto", () => {
@@ -1394,7 +1429,6 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
           savedBlocks={sampleSavedBlocks}
           onSaveBlockTemplate={(sb) => sb}
           onCreateExercise={() => sampleExercises[0]!}
-          onSaveExercise={() => undefined}
           onChangeProgram={setProg}
           onEditWorkout={() => undefined}
         />
@@ -1570,7 +1604,6 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
           savedBlocks={sampleSavedBlocks}
           onSaveBlockTemplate={(sb) => sb}
           onCreateExercise={() => sampleExercises[0]!}
-          onSaveExercise={() => undefined}
           onChangeProgram={setProg}
           onEditWorkout={() => undefined}
         />

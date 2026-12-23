@@ -6,19 +6,20 @@ import { DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { SessionBlocks } from '@/components/session-blocks';
 import { estimateWorkoutSeconds, formatProjectedDuration, sessionClock, sessionSteps } from '@/lib/session-timer';
 import { mesocycleProgressionCards } from '@/lib/workout-zoom';
-import type { Athlete, Exercise, Scheduled } from '@/lib/training';
+import type { Athlete, CoachExerciseAttributeToken, Exercise, Scheduled } from '@/lib/training';
 
 type PreWorkoutOverviewProps = {
   workout: Scheduled;
   athlete: Athlete | undefined;
   exercises?: Exercise[];
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>;
   sessions: Scheduled[];
   onStart: () => void;
   onStartOver?: () => void;
   onClose: () => void;
 };
 
-export function PreWorkoutOverview({ workout, athlete, exercises = [], sessions, onStart, onStartOver, onClose }: PreWorkoutOverviewProps) {
+export function PreWorkoutOverview({ workout, athlete, exercises = [], coachExerciseDefaults = {}, sessions, onStart, onStartOver, onClose }: PreWorkoutOverviewProps) {
   const cards = mesocycleProgressionCards(workout, sessions);
   const selectedIndex = Math.max(0, cards.findIndex(c => c.isSelected));
   const [focusedIndex, setFocusedIndex] = useState(selectedIndex);
@@ -150,6 +151,7 @@ export function PreWorkoutOverview({ workout, athlete, exercises = [], sessions,
                   workout={cardSession}
                   athlete={athlete}
                   exercises={exercises}
+                  coachExerciseDefaults={coachExerciseDefaults}
                   steps={cardSteps}
                   activeStepIndex={0}
                   onChangeWorkout={() => {}}

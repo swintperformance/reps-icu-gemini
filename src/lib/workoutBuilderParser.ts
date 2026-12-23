@@ -3,16 +3,15 @@ import { calculateWorkload, type Workload } from "./strength-workload-adapter";
 import {
   DEFAULT_MP_REST_SECONDS,
   DEFAULT_MP_WORK_SECONDS,
-  normalizeWorkRestInterval,
 } from "./session-timer";
 import {
   applyAthleteWeights,
   blockItems,
   blockWorkItems,
   cloneWorkout,
+  coachTokensToBuilderAttrs,
   effortLabelToMode,
   exerciseMax,
-  exerciseRequiresWeight,
   findExerciseInLibrary,
   inferImplementCountFromName,
   isRestBlock,
@@ -20,11 +19,13 @@ import {
   isSetRirManual,
   normalizeExercise,
   resolveAutoProjectedRir,
+  resolveEffectiveDefaultAttributes,
   type Athlete,
   type Block,
   type BlockItem,
   type BuilderDeSubType,
   type BuilderEffortMode,
+  type CoachExerciseAttributeToken,
   type EffortPresetKey,
   type Exercise,
   type ExerciseAttributeKey,
@@ -1288,6 +1289,7 @@ export function swapExerciseInBlock(
   itemIndex: number,
   nextExerciseName: string,
   library: Exercise[] = [],
+  coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]>,
 ): Block {
   const cleanName = nextExerciseName.trim();
   if (!cleanName || isRestBlock(block)) return block;
@@ -1296,22 +1298,57 @@ export function swapExerciseInBlock(
   if (!target || isRestBlockItem(target)) return block;
 
   const saved = findExerciseInLibrary(library, cleanName);
-  const targetIsTime = saved
-    ? saved.loadBasis === "time_only" || saved.defaultEffort === "Isometric / Mobility"
-    : /\b(stretch|windmill|plank|hold)\b/i.test(cleanName);
+  const coachOverride = saved ? (coachExerciseDefaults?.[saved.id] ?? null) : null;
+  const hasExplicitDefaultAttrs = Boolean(
+    (coachOverride && coachOverride.length > 0) ||
+      (saved?.defaultAttributes && saved.defaultAttributes.length > 0),
+  );
+  const effectiveAttrs = saved
+    ? coachTokensToBuilderAttrs(resolveEffectiveDefaultAttributes(saved, coachOverride))
+    : null;
+  const preMeta = resolveExerciseMetadataForBuilder(cleanName, {}, library);
+  const isMP =
+    preMeta.effortMode === "MP" || saved?.defaultEffort === "Movement Prep (MP)";
+  const targetIsTime =
+    !isMP &&
+    (saved
+      ? saved.loadBasis === "time_only" || saved.defaultEffort === "Isometric / Mobility"
+      : /\b(stretch|windmill|plank|hold)\b/i.test(cleanName));
+  const rawLoadType = saved?.defaultLoadType?.trim().toLowerCase();
+  const hasMetadataWeight = Boolean(
+    saved?.requiresWeight === true ||
+      saved?.loadBasis === "external_only" ||
+      (rawLoadType && rawLoadType !== "none"),
+  );
   const targetBasis = saved ? saved.loadBasis : targetIsTime ? "time_only" : "external_only";
 
-  const meta = resolveExerciseMetadataForBuilder(cleanName, {}, library, { isTimed: targetIsTime });
-  const loadKind: "percent" | "external" | "reps" | "time" = targetIsTime
-    ? "time"
-    : targetBasis === "1rm"
-      ? "percent"
-      : meta.deSubType === "DE_plyo"
-        ? "reps"
-        : "external";
+  const meta = resolveExerciseMetadataForBuilder(cleanName, {}, library, {
+    isTimed: isMP || targetIsTime,
+  });
+  const loadKind: "percent" | "external" | "reps" | "time" =
+    hasExplicitDefaultAttrs && effectiveAttrs
+      ? effectiveAttrs.includes("percent")
+        ? "percent"
+        : effectiveAttrs.includes("weight")
+          ? "external"
+          : effectiveAttrs.includes("time") || (isMP && effectiveAttrs.includes("interval"))
+            ? "time"
+            : "reps"
+      : isMP
+        ? "time"
+        : targetIsTime
+          ? "time"
+          : targetBasis === "1rm"
+            ? "percent"
+            : meta.deSubType === "DE_plyo"
+              ? "reps"
+              : hasMetadataWeight
+                ? "external"
+                : "reps";
 
-  const effort =
-    meta.effortMode === "DE"
+  const effort = isMP
+    ? "MP"
+    : meta.effortMode === "DE"
       ? meta.deSubType === "DE_plyo"
         ? "DE · Plyo"
         : meta.deSubType === "DE_ballistic"
@@ -1322,6 +1359,8 @@ export function swapExerciseInBlock(
         : meta.effortMode;
 
   const fallbackReps = meta.effortMode === "DE" ? 5 : 8;
+  const defaultMpInterval =
+    DEFAULT_MP_WORK_SECONDS + (saved?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS);
   const nextSets: TrainingSet[] = target.sets.map((s, sIdx) => {
     const baseSet: TrainingSet = {
       reps: s.reps,
@@ -1333,6 +1372,24 @@ export function swapExerciseInBlock(
       ...(s.testMode ? { testMode: s.testMode } : {}),
       ...(s.isTestSet ? { isTestSet: true } : {}),
     };
+
+    if (isMP) {
+      const nextInt =
+        s.interval > 0
+          ? s.interval
+          : s.intervalSec && s.intervalSec > 0
+            ? s.intervalSec
+            : defaultMpInterval;
+      return {
+        ...baseSet,
+        reps: 1,
+        interval: nextInt,
+        intervalSec: nextInt,
+        workSeconds: 0,
+        rir: 5,
+        rirManual: false,
+      };
+    }
 
     if (loadKind === "time") {
       const workSec = s.workSeconds > 0 ? s.workSeconds : 20;
@@ -1374,7 +1431,7 @@ export function swapExerciseInBlock(
       };
     }
 
-    // loadKind === 'reps' (e.g., plyometrics)
+    // loadKind === 'reps' (bodyweight / plyometrics)
     return {
       ...baseSet,
       reps: adaptedReps,
@@ -1396,19 +1453,25 @@ export function swapExerciseInBlock(
       exercise: cleanName,
       percent: nextPercent,
       effort,
-      effortMode: meta.effortMode,
-      eTier: meta.eTier,
-      fStruct: meta.fStruct,
-      mTier: meta.mTier,
+      effortMode: isMP ? "MP" : meta.effortMode,
+      eTier: isMP ? 0 : meta.eTier,
+      fStruct: isMP ? 0 : meta.fStruct,
+      mTier: isMP ? 0.25 : meta.mTier,
       isUnilateral: meta.isUnilateral,
       implementCount: meta.implementCount,
       sets: nextSets,
     };
-    if (meta.deSubType !== undefined) nextBlock.deSubType = meta.deSubType;
+    if (!isMP && meta.deSubType !== undefined) nextBlock.deSubType = meta.deSubType;
     else delete nextBlock.deSubType;
-    if (meta.plyoRating !== undefined) nextBlock.plyoRating = meta.plyoRating;
+    if (!isMP && meta.plyoRating !== undefined) nextBlock.plyoRating = meta.plyoRating;
     else delete nextBlock.plyoRating;
-    delete nextBlock.attributes;
+    if (hasExplicitDefaultAttrs && effectiveAttrs && effectiveAttrs.length > 0) {
+      nextBlock.attributes = effectiveAttrs;
+    } else if (isMP) {
+      nextBlock.attributes = ["interval"];
+    } else {
+      delete nextBlock.attributes;
+    }
     return nextBlock;
   }
 
@@ -1422,19 +1485,25 @@ export function swapExerciseInBlock(
           exercise: cleanName,
           percent: nextPercent,
           effort,
-          effortMode: meta.effortMode,
-          eTier: meta.eTier,
-          fStruct: meta.fStruct,
-          mTier: meta.mTier,
+          effortMode: isMP ? "MP" : meta.effortMode,
+          eTier: isMP ? 0 : meta.eTier,
+          fStruct: isMP ? 0 : meta.fStruct,
+          mTier: isMP ? 0.25 : meta.mTier,
           isUnilateral: meta.isUnilateral,
           implementCount: meta.implementCount,
           sets: nextSets,
         };
-        if (meta.deSubType !== undefined) nextSub.deSubType = meta.deSubType;
+        if (!isMP && meta.deSubType !== undefined) nextSub.deSubType = meta.deSubType;
         else delete nextSub.deSubType;
-        if (meta.plyoRating !== undefined) nextSub.plyoRating = meta.plyoRating;
+        if (!isMP && meta.plyoRating !== undefined) nextSub.plyoRating = meta.plyoRating;
         else delete nextSub.plyoRating;
-        delete nextSub.attributes;
+        if (hasExplicitDefaultAttrs && effectiveAttrs && effectiveAttrs.length > 0) {
+          nextSub.attributes = effectiveAttrs;
+        } else if (isMP) {
+          nextSub.attributes = ["interval"];
+        } else {
+          delete nextSub.attributes;
+        }
         return nextSub;
       }),
     };
@@ -1468,7 +1537,7 @@ export const EFFORT_PRESET_OPTIONS: {
   {
     key: "movement",
     label: "Movement Prep (MP)",
-    defaultAttributes: ["time", "interval", "restInterval"],
+    defaultAttributes: ["interval"],
   },
 ];
 
@@ -1534,18 +1603,45 @@ export function inferEffortPresetFromItem(item: {
   return "repetition_effort";
 }
 
-export function resolveActiveExerciseAttributes(item: {
-  exercise: string;
-  effort: string;
-  percent: number | null;
-  effortMode?: BuilderEffortMode | undefined;
-  deSubType?: BuilderDeSubType | undefined;
-  eTier?: number | undefined;
-  attributes?: ExerciseAttributeKey[] | undefined;
-  sets: TrainingSet[];
-}): ExerciseAttributeKey[] {
+export function resolveActiveExerciseAttributes(
+  item: {
+    exercise: string;
+    effort: string;
+    percent: number | null;
+    effortMode?: BuilderEffortMode | undefined;
+    deSubType?: BuilderDeSubType | undefined;
+    eTier?: number | undefined;
+    attributes?: ExerciseAttributeKey[] | undefined;
+    sets: TrainingSet[];
+  },
+  options?: {
+    savedExercise?: Exercise | null | undefined;
+    coachOverride?: CoachExerciseAttributeToken[] | null | undefined;
+  },
+): ExerciseAttributeKey[] {
   if (item.attributes && item.attributes.length > 0) {
     return sortExerciseAttributes(item.attributes);
+  }
+  if (options?.coachOverride?.length || options?.savedExercise?.defaultAttributes?.length) {
+    const resolved = coachTokensToBuilderAttrs(
+      resolveEffectiveDefaultAttributes(
+        options.savedExercise ?? {
+          defaultEffort: "Repetition Effort (RE)",
+          loadBasis: "external_only",
+        },
+        options.coachOverride ?? null,
+      ),
+    );
+    if (resolved.length > 0) {
+      return sortExerciseAttributes(resolved);
+    }
+  }
+  const isMp =
+    item.effortMode === "MP" ||
+    /\bMP\b/.test(item.effort) ||
+    /\bmovement\s*prep\b/i.test(item.effort);
+  if (isMp) {
+    return ["interval"];
   }
   const hasPercent =
     item.percent !== null || item.sets.some((s) => s.percent !== undefined && s.percent !== null);
@@ -1715,30 +1811,31 @@ export function applyEffortPresetToBlockItem(
   return updateItemInBlock(block, target, (current) => {
     if (preset === "movement") {
       const savedExercise = findExerciseInLibrary(library, target.exercise);
-      const needsWeight = exerciseRequiresWeight(
-        { percent: null, sets: [] },
-        savedExercise,
-      );
-      const attributes: ExerciseAttributeKey[] = needsWeight
-        ? ["weight", "time", "interval", "restInterval"]
-        : ["time", "interval", "restInterval"];
+      const attributes: ExerciseAttributeKey[] = ["interval"];
+      const defaultMpInterval =
+        DEFAULT_MP_WORK_SECONDS + (savedExercise?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS);
       const nextSets: TrainingSet[] = current.sets.map((s) => {
-        const { percent: _p, externalUnit: _u, ...rest } = s;
-        const timing = normalizeWorkRestInterval(
-          s.workIntervalSec ?? s.workSeconds ?? DEFAULT_MP_WORK_SECONDS,
-          s.restIntervalSec ??
-            savedExercise?.defaultRestSeconds ??
-            DEFAULT_MP_REST_SECONDS,
-        );
-        const keepManualWeight =
-          needsWeight && s.weight !== null && s.weightSource === "manual";
+        const {
+          percent: _p,
+          externalUnit: _u,
+          workIntervalSec: _wi,
+          restIntervalSec: _ri,
+          ...rest
+        } = s;
+        const nextInterval =
+          s.interval > 0
+            ? s.interval
+            : s.intervalSec && s.intervalSec > 0
+              ? s.intervalSec
+              : defaultMpInterval;
         return {
           ...rest,
-          weight: keepManualWeight ? s.weight : null,
-          weightSource: keepManualWeight ? "manual" : null,
-          ...(needsWeight ? { externalUnit: s.externalUnit ?? ("lb" as const) } : {}),
+          weight: null,
+          weightSource: null,
           reps: Math.max(1, s.reps || 1),
-          ...timing,
+          workSeconds: 0,
+          interval: nextInterval,
+          intervalSec: nextInterval,
           rir: 5,
           rirManual: false,
         };
@@ -1750,7 +1847,7 @@ export function applyEffortPresetToBlockItem(
         effortMode: "MP",
         deSubType: undefined,
         eTier: 0,
-        fStruct: needsWeight ? Math.max(0.2, Math.min(baseMeta.fStruct || 0.2, 0.5)) : 0,
+        fStruct: 0,
         mTier: 0.25,
         isUnilateral: current.isUnilateral ?? baseMeta.isUnilateral,
         implementCount: current.implementCount ?? baseMeta.implementCount,

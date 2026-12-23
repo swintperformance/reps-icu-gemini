@@ -14,6 +14,7 @@ import {
   mapSupabaseExerciseRow,
   mapWorkoutLibraryRow,
   serializeFlagReason,
+  type SupabaseCoachExerciseDefaultRow,
   type SupabaseExerciseRow,
   type SupabaseMaxReviewQueueRow,
   type SupabaseProfileRow,
@@ -22,6 +23,7 @@ import {
   type SupabaseScheduledWorkoutRow,
   type SupabaseWorkoutLibraryRow,
 } from "./supabase-mappers";
+import { normalizeCoachAttributeTokens, type CoachExerciseAttributeToken } from "./exercise-library";
 import type {
   Athlete,
   Exercise,
@@ -42,6 +44,7 @@ function restTable(name: string) {
 export interface LoadedWorkspaceData {
   athletes: Athlete[];
   exercises: Exercise[];
+  coachExerciseDefaults: Record<string, CoachExerciseAttributeToken[]>;
   programs: Program[];
   workouts: Workout[];
   scheduled: Scheduled[];
@@ -68,6 +71,7 @@ export async function loadSupabaseWorkspace(params: {
     workoutsRes,
     scheduledRes,
     reviewsRes,
+    coachDefaultsRes,
   ] = await Promise.all([
     supabase.from("profiles").select("*").order("created_at", { ascending: true }),
     supabase.from("athlete_maxes").select("athlete_id, exercise_name, one_rm, unit"),
@@ -88,6 +92,11 @@ export async function loadSupabaseWorkspace(params: {
       : Promise.resolve({ data: [] as SupabaseWorkoutLibraryRow[], error: null }),
     restTable("scheduled_workouts").select("*").order("scheduled_date", { ascending: true }),
     restTable("max_review_queue").select("*").order("created_at", { ascending: false }),
+    isCoachCapable
+      ? restTable("coach_exercise_defaults")
+          .select("coach_id, exercise_id, default_attributes")
+          .eq("coach_id", userId)
+      : Promise.resolve({ data: [] as SupabaseCoachExerciseDefaultRow[], error: null }),
   ]);
 
   if (profilesRes.error) errors.push(friendlySupabaseError("load athlete profiles", profilesRes.error));
@@ -99,6 +108,11 @@ export async function loadSupabaseWorkspace(params: {
   if (workoutsRes.error) errors.push(friendlySupabaseError("load your workout library", workoutsRes.error));
   if (scheduledRes.error) errors.push(friendlySupabaseError("load scheduled workouts", scheduledRes.error));
   if (reviewsRes.error) errors.push(friendlySupabaseError("load pending 1RM reviews", reviewsRes.error));
+  if (coachDefaultsRes.error && !isTableMissingError(coachDefaultsRes.error)) {
+    errors.push(
+      friendlySupabaseError("load exercise default attribute overrides", coachDefaultsRes.error),
+    );
+  }
 
   const maxByAthlete: Record<string, Record<string, number>> = {};
   for (const row of maxesRes.data ?? []) {
@@ -150,15 +164,84 @@ export async function loadSupabaseWorkspace(params: {
     (reviewsRes.data ?? []) as unknown as SupabaseMaxReviewQueueRow[]
   ).map((row) => mapMaxReviewQueueRow(row, athleteNameById));
 
+  const coachExerciseDefaults: Record<string, CoachExerciseAttributeToken[]> = {};
+  for (const row of (coachDefaultsRes.data ?? []) as unknown as SupabaseCoachExerciseDefaultRow[]) {
+    if (!row?.exercise_id) continue;
+    const normalized = normalizeCoachAttributeTokens(row.default_attributes);
+    if (normalized) {
+      coachExerciseDefaults[row.exercise_id] = normalized;
+    }
+  }
+
   return {
     athletes,
     exercises,
+    coachExerciseDefaults,
     programs,
     workouts,
     scheduled,
     bodyweights,
     pendingOneRmReviews,
     errors,
+  };
+}
+
+function isTableMissingError(rawError: unknown): boolean {
+  if (!rawError || typeof rawError !== "object") return false;
+  const obj = rawError as { code?: unknown; message?: unknown };
+  const code = typeof obj.code === "string" ? obj.code.toUpperCase() : "";
+  const msg = typeof obj.message === "string" ? obj.message.toLowerCase() : "";
+  return (
+    code === "PGRST205" ||
+    code === "42P01" ||
+    msg.includes("could not find the table") ||
+    (msg.includes("relation") && msg.includes("does not exist"))
+  );
+}
+
+export async function upsertCoachExerciseDefaultInSupabase(
+  coachId: string,
+  exerciseId: string,
+  defaultAttributes: CoachExerciseAttributeToken[],
+): Promise<{ data: CoachExerciseAttributeToken[] | null; error: string | null }> {
+  const normalized = normalizeCoachAttributeTokens(defaultAttributes);
+  if (!coachId || !exerciseId || !normalized) {
+    return {
+      data: null,
+      error: "Select at least one valid default attribute before saving.",
+    };
+  }
+
+  const { error } = await restTable("coach_exercise_defaults").upsert(
+    {
+      coach_id: coachId,
+      exercise_id: exerciseId,
+      default_attributes: normalized,
+    } as never,
+    { onConflict: "coach_id,exercise_id" } as never,
+  );
+  if (error) {
+    return {
+      data: null,
+      error: friendlySupabaseError("save default attribute override", error),
+    };
+  }
+  return { data: normalized, error: null };
+}
+
+export async function deleteCoachExerciseDefaultInSupabase(
+  coachId: string,
+  exerciseId: string,
+): Promise<{ error: string | null }> {
+  if (!coachId || !exerciseId) return { error: null };
+  const { error } = await restTable("coach_exercise_defaults")
+    .delete()
+    .eq("coach_id", coachId)
+    .eq("exercise_id", exerciseId);
+  return {
+    error: error
+      ? friendlySupabaseError("reset default attribute override", error)
+      : null,
   };
 }
 
