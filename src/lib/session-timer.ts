@@ -226,9 +226,10 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
 
     // Side-splitting support (single step / completion state, sequential side segments)
     let sideSegments: TimerSegment[] | undefined;
-    if (!timerDisabled && !hasBlockInterval) {
+    if (!timerDisabled) {
       const roundSideSegs: TimerSegment[] = [];
       let roundSideTotal = 0;
+      let roundSingleTotal = 0;
       let hasAnySideSplit = false;
       for (const item of workItems) {
         const itemSet = item.sets[roundIndex];
@@ -239,17 +240,32 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
           const built = buildSetSideSegments(item, itemSet);
           roundSideSegs.push(...built.segments);
           roundSideTotal += built.totalSec;
+          if (hasBlockInterval) {
+            const singleBuilt = buildSetSideSegments(
+              { ...item, side_mode: 'none' },
+              { ...itemSet, side_mode: 'none' },
+            );
+            roundSingleTotal += singleBuilt.totalSec;
+          }
         } else if (isCircuit) {
           const itemBuilt = buildSetSideSegments(item, itemSet);
           if (itemBuilt.segments.length > 0) {
             roundSideSegs.push(...itemBuilt.segments);
             roundSideTotal += itemBuilt.totalSec;
+            if (hasBlockInterval) {
+              roundSingleTotal += itemBuilt.totalSec;
+            }
           }
         }
       }
       if (hasAnySideSplit && roundSideSegs.length > 0) {
         sideSegments = roundSideSegs;
-        baseSeconds = roundSideTotal + inBlockRest;
+        if (hasBlockInterval) {
+          const extraSideSeconds = Math.max(0, roundSideTotal - roundSingleTotal);
+          baseSeconds = (block.roundInterval ?? 0) + extraSideSeconds + inBlockRest;
+        } else {
+          baseSeconds = roundSideTotal + inBlockRest;
+        }
       }
     }
 

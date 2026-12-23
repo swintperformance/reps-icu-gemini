@@ -1689,6 +1689,7 @@ function ExerciseCardRow({
         {(isMpIntervalOnly ||
           isWorkRestTime ||
           loadKind === "time" ||
+          resolvedMeta.isUnilateral ||
           (item.side_mode !== undefined && item.side_mode !== "none")) && (() => {
           const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
             isIntervalTracking: isMpIntervalOnly || isWorkRestTime || loadKind === "time",
@@ -1706,9 +1707,9 @@ function ExerciseCardRow({
               </span>
               {(
                 [
-                  ["none", "Single"],
-                  ["per_side", "R+L (2×)"],
-                  ["alternating_split", "Split"],
+                  ["none", "Single (1x)"],
+                  ["per_side", "R + L (2x)"],
+                  ["alternating_split", "Split Labels"],
                 ] as const
               ).map(([modeVal, modeLabel]) => {
                 const isSelected = activeSideMode === modeVal;
@@ -1754,43 +1755,50 @@ function ExerciseCardRow({
               )}
               {activeSideMode === "alternating_split" && (
                 <div className="flex flex-wrap items-center gap-1.5 w-full mt-1">
-                  {([0, 1] as const).map((sideIdx) => (
-                    <div key={sideIdx} className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        aria-label={`${item.exercise} side ${sideIdx + 1} label`}
-                        data-testid={`side-label-${blockIndex}-${itemIndex}-${sideIdx}`}
-                        className="input h-7 text-[11px] w-32"
-                        value={activeLabels[sideIdx]}
-                        onChange={(e) => {
-                          const nextLabels: SideLabels = [activeLabels[0], activeLabels[1]];
-                          nextLabels[sideIdx] = e.target.value;
-                          onUpdateItem({ side_labels: nextLabels });
-                        }}
-                      />
-                      <input
-                        type="number"
-                        min="0"
-                        step="5"
-                        aria-label={`${item.exercise} side ${sideIdx + 1} work seconds`}
-                        data-testid={`side-work-${blockIndex}-${itemIndex}-${sideIdx}`}
-                        placeholder={`${item.sets[0]?.workSeconds || 0}s`}
-                        className="input h-7 text-[11px] w-16 tabular-nums"
-                        value={perSide[sideIdx] ?? ""}
-                        onChange={(e) => {
-                          const raw = e.target.value.trim();
-                          const parsed = raw === "" ? null : Number(raw);
-                          const safe =
-                            parsed === null || !Number.isFinite(parsed) || parsed <= 0
-                              ? null
-                              : Math.round(parsed);
-                          const nextPerSide: PerSideWorkSec = [perSide[0], perSide[1]];
-                          nextPerSide[sideIdx] = safe;
-                          onUpdateItem({ per_side_work_sec: nextPerSide });
-                        }}
-                      />
-                    </div>
-                  ))}
+                  {([0, 1] as const).map((sideIdx) => {
+                    const sideName = sideIdx === 0 ? "Side A" : "Side B";
+                    return (
+                      <div key={sideIdx} className="flex items-center gap-1">
+                        <span className="text-[10px] font-semibold text-muted-foreground">
+                          {sideName}
+                        </span>
+                        <input
+                          type="text"
+                          aria-label={`${item.exercise} ${sideName} label`}
+                          data-testid={`side-label-${blockIndex}-${itemIndex}-${sideIdx}`}
+                          placeholder={sideName}
+                          className="input h-7 text-[11px] w-32"
+                          value={activeLabels[sideIdx]}
+                          onChange={(e) => {
+                            const nextLabels: SideLabels = [activeLabels[0], activeLabels[1]];
+                            nextLabels[sideIdx] = e.target.value;
+                            onUpdateItem({ side_labels: nextLabels });
+                          }}
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          step="5"
+                          aria-label={`${item.exercise} ${sideName} work seconds`}
+                          data-testid={`side-work-${blockIndex}-${itemIndex}-${sideIdx}`}
+                          placeholder={`${item.sets[0]?.workSeconds || 0}s`}
+                          className="input h-7 text-[11px] w-16 tabular-nums"
+                          value={perSide[sideIdx] ?? ""}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            const parsed = raw === "" ? null : Number(raw);
+                            const safe =
+                              parsed === null || !Number.isFinite(parsed) || parsed <= 0
+                                ? null
+                                : Math.round(parsed);
+                            const nextPerSide: PerSideWorkSec = [perSide[0], perSide[1]];
+                            nextPerSide[sideIdx] = safe;
+                            onUpdateItem({ per_side_work_sec: nextPerSide });
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -4,6 +4,7 @@ import { useAuth } from "@/components/auth-context";
 import type { SessionTimerState } from "@/lib/session-timer";
 import {
   deleteCoachExerciseDefaultInSupabase,
+  fetchScheduledWorkoutsFromSupabase,
   insertBodyweightLogInSupabase,
   insertMaxReviewInSupabase,
   insertScheduledWorkoutsInSupabase,
@@ -15,13 +16,14 @@ import {
   upsertAthleteMaxInSupabase,
   upsertCoachExerciseDefaultInSupabase,
 } from "@/lib/supabase-data";
-import { initialsFromName } from "@/lib/supabase-mappers";
+import { initialsFromName, normalizeLocalDateString } from "@/lib/supabase-mappers";
 import { friendlySupabaseError } from "@/lib/supabase-errors";
 import { canAssignToAthlete, type UserProfile } from "@/lib/auth";
 import {
   SAVED_BLOCKS_STORAGE_KEY,
   assignProgram,
   assignSavedWorkout,
+  cloneWorkout,
   createCustomExerciseRecord,
   duplicateSavedBlockTemplate,
   loadPersistedSavedBlocks,
@@ -69,7 +71,8 @@ function useTrainingState() {
   const auth = useAuth();
   const isAuthenticated = auth.isAuthenticated && Boolean(auth.profile) && Boolean(auth.user);
   const userId = auth.user?.id ?? null;
-  const isCoachCapable = auth.role === "coach" || auth.role === "both";
+  const effectiveRole = auth.role ?? auth.profile?.role ?? null;
+  const isCoachCapable = effectiveRole === "coach" || effectiveRole === "both";
   const savedBlocksStorageKey = userId
     ? `${SAVED_BLOCKS_STORAGE_KEY}_${userId}`
     : SAVED_BLOCKS_STORAGE_KEY;
@@ -100,6 +103,10 @@ function useTrainingState() {
   const [blockClipboard, setBlockClipboard] = useState<Block | null>(null);
 
   const loadSeqRef = useRef(0);
+  const programsRef = useRef<Program[]>(programs);
+  programsRef.current = programs;
+  const workoutsRef = useRef<Workout[]>(workouts);
+  workoutsRef.current = workouts;
 
   const refreshWorkspace = useCallback(async () => {
     if (!auth.isAuthenticated || !auth.profile || !auth.user) {
@@ -121,7 +128,9 @@ function useTrainingState() {
     try {
       const data = await loadSupabaseWorkspace({
         userId: auth.user.id,
-        isCoachCapable: auth.role === "coach" || auth.role === "both",
+        isCoachCapable:
+          (auth.role ?? auth.profile?.role) === "coach" ||
+          (auth.role ?? auth.profile?.role) === "both",
         fallbackSelfAthlete: profileToAthlete(auth.profile),
       });
       if (seq !== loadSeqRef.current) return;
@@ -170,6 +179,21 @@ function useTrainingState() {
   };
 
   const clearErrors = () => setLoadErrors([]);
+
+  const refreshScheduled = useCallback(async () => {
+    if (!userId) return;
+    const programNameById = new Map(programsRef.current.map((p) => [p.id, p.name]));
+    const { data, error } = await fetchScheduledWorkoutsFromSupabase({
+      userId,
+      isCoachCapable,
+      programNameById,
+    });
+    if (error) {
+      setLoadErrors((prev) => (prev.includes(error) ? prev : [...prev.slice(-4), error]));
+      return;
+    }
+    setScheduled(data);
+  }, [isCoachCapable, userId]);
 
   const saveCoachExerciseDefaults = async (
     exerciseId: string,
@@ -415,107 +439,219 @@ function useTrainingState() {
     }
   };
 
+  const saveProgramToLibrary = async (
+    program: Program,
+  ): Promise<{ id: string | null; error: string | null }> => {
+    const title = program.name.trim();
+    if (!title) {
+      const msg = "Please enter a program title before saving.";
+      reportError("Save program", msg);
+      return { id: null, error: msg };
+    }
+    if (!userId) {
+      const msg = "Please sign in before saving a program.";
+      reportError("Save program", msg);
+      return { id: null, error: msg };
+    }
+    if (!isCoachCapable) {
+      const msg = "Only coach accounts can save programs.";
+      reportError("Save program", msg);
+      return { id: null, error: msg };
+    }
+
+    const cloned = structuredClone({ ...program, name: title });
+    const { id, error } = await saveProgramToSupabase(cloned, userId);
+    if (error || !id) {
+      const msg = error ?? "We couldn't save this program. Please try again in a moment.";
+      reportError("Save program", msg);
+      return { id: null, error: msg };
+    }
+    const persisted = { ...cloned, id };
+    setPrograms((prev) =>
+      prev.some((p) => p.id === cloned.id || p.id === id)
+        ? prev.map((p) => (p.id === cloned.id || p.id === id ? persisted : p))
+        : [persisted, ...prev],
+    );
+    return { id, error: null };
+  };
+
   const saveProgramsWithSync: typeof setPrograms = (updater) => {
-    setPrograms((prev) => {
-      const next = typeof updater === "function" ? updater(prev) : updater;
-      if (userId && isCoachCapable) {
-        const prevMap = new Map(prev.map((p) => [p.id, p]));
-        for (const p of next) {
-          const old = prevMap.get(p.id);
-          if (!old || JSON.stringify(old) !== JSON.stringify(p)) {
-            void saveProgramToSupabase(p, userId).then(({ id, error }) => {
-              if (error) {
-                reportError("Save program", error);
-                return;
-              }
-              if (id && id !== p.id) {
-                setPrograms((curr) => curr.map((item) => (item.id === p.id ? { ...item, id } : item)));
-              }
-            });
+    const prev = programsRef.current;
+    const next = typeof updater === "function" ? updater(prev) : updater;
+    programsRef.current = next;
+    setPrograms(next);
+    if (!userId || !isCoachCapable) return;
+
+    const prevMap = new Map(prev.map((p) => [p.id, p]));
+    for (const p of next) {
+      const old = prevMap.get(p.id);
+      if (!old || JSON.stringify(old) !== JSON.stringify(p)) {
+        void saveProgramToSupabase(p, userId).then(({ id, error }) => {
+          if (error || !id) {
+            reportError("Save program", error ?? "We couldn't save this program. Please try again.");
+            setPrograms((curr) =>
+              old
+                ? curr.map((item) => (item.id === p.id ? old : item))
+                : curr.filter((item) => item.id !== p.id),
+            );
+            return;
           }
-        }
+          if (id !== p.id) {
+            setPrograms((curr) => curr.map((item) => (item.id === p.id ? { ...item, id } : item)));
+          }
+        });
       }
-      return next;
-    });
+    }
+  };
+
+  const saveWorkoutToLibrary = async (
+    workout: Workout,
+  ): Promise<{ id: string | null; error: string | null }> => {
+    const title = workout.name.trim();
+    if (!title) {
+      const msg = "Please enter a workout title before saving to your library.";
+      reportError("Save workout", msg);
+      return { id: null, error: msg };
+    }
+    if (!userId) {
+      const msg = "Please sign in before saving a workout.";
+      reportError("Save workout", msg);
+      return { id: null, error: msg };
+    }
+    if (!isCoachCapable) {
+      const msg = "Only coach accounts can save workouts to the library.";
+      reportError("Save workout", msg);
+      return { id: null, error: msg };
+    }
+
+    const cloned = cloneWorkout({ ...workout, name: title });
+    const { id, error } = await saveWorkoutToSupabase(cloned, userId);
+    if (error || !id) {
+      const msg = error ?? "We couldn't save this workout. Please try again in a moment.";
+      reportError("Save workout", msg);
+      return { id: null, error: msg };
+    }
+    const persisted = { ...cloned, id };
+    setWorkouts((prev) =>
+      prev.some((w) => w.id === cloned.id || w.id === id)
+        ? prev.map((w) => (w.id === cloned.id || w.id === id ? persisted : w))
+        : [persisted, ...prev],
+    );
+    return { id, error: null };
   };
 
   const saveWorkoutsWithSync: typeof setWorkouts = (updater) => {
-    setWorkouts((prev) => {
-      const next = typeof updater === "function" ? updater(prev) : updater;
-      if (userId && isCoachCapable) {
-        const prevMap = new Map(prev.map((w) => [w.id, w]));
-        for (const w of next) {
-          const old = prevMap.get(w.id);
-          if (!old || JSON.stringify(old) !== JSON.stringify(w)) {
-            void saveWorkoutToSupabase(w, userId).then(({ id, error }) => {
-              if (error) {
-                reportError("Save workout", error);
-                return;
-              }
-              if (id && id !== w.id) {
-                setWorkouts((curr) => curr.map((item) => (item.id === w.id ? { ...item, id } : item)));
-              }
-            });
+    const prev = workoutsRef.current;
+    const next = typeof updater === "function" ? updater(prev) : updater;
+    workoutsRef.current = next;
+    setWorkouts(next);
+    if (!userId || !isCoachCapable) return;
+
+    const prevMap = new Map(prev.map((w) => [w.id, w]));
+    for (const w of next) {
+      const old = prevMap.get(w.id);
+      if (!old || JSON.stringify(old) !== JSON.stringify(w)) {
+        void saveWorkoutToSupabase(w, userId).then(({ id, error }) => {
+          if (error || !id) {
+            reportError("Save workout", error ?? "We couldn't save this workout. Please try again.");
+            setWorkouts((curr) =>
+              old
+                ? curr.map((item) => (item.id === w.id ? old : item))
+                : curr.filter((item) => item.id !== w.id),
+            );
+            return;
           }
-        }
+          if (id !== w.id) {
+            setWorkouts((curr) => curr.map((item) => (item.id === w.id ? { ...item, id } : item)));
+          }
+        });
       }
-      return next;
-    });
+    }
   };
 
-  const assign = (
+  const assign = async (
     program: Program,
     athlete: Athlete,
     start: string,
     dayMapping?: Record<number, number>,
-  ) => {
-    const cloned = assignProgram(program, athlete, start, undefined, dayMapping);
+  ): Promise<{ ok: boolean; error: string | null }> => {
+    const normalizedStart = normalizeLocalDateString(start);
+    const cloned = assignProgram(program, athlete, normalizedStart, undefined, dayMapping);
+    if (!userId) {
+      setScheduled((prev) => [...prev, ...cloned]);
+      saveAthlete({ ...athlete, program: program.name });
+      return { ok: true, error: null };
+    }
+    if (
+      !canAssignToAthlete({
+        userId,
+        role: effectiveRole,
+        targetAthleteId: athlete.id,
+      })
+    ) {
+      const msg = "You don't have permission to assign a program to this athlete.";
+      reportError("Assign program", msg);
+      return { ok: false, error: msg };
+    }
+
     setScheduled((prev) => [...prev, ...cloned]);
     saveAthlete({ ...athlete, program: program.name });
-    if (
-      userId &&
-      canAssignToAthlete({
-        userId,
-        role: auth.role,
-        targetAthleteId: athlete.id,
-      })
-    ) {
-      void insertScheduledWorkoutsInSupabase(cloned, athlete, exercises).then(({ data, error }) => {
-        if (error) {
-          reportError("Assign program", error);
-          return;
-        }
-        if (data.length > 0) {
-          const tempIds = new Set(cloned.map((c) => c.id));
-          setScheduled((prev) => [...prev.filter((w) => !tempIds.has(w.id)), ...data]);
-        }
-      });
+    const { data, error } = await insertScheduledWorkoutsInSupabase(cloned, athlete, exercises, {
+      coachId: userId,
+      actionLabel: "assign this program",
+    });
+    if (error || data.length === 0) {
+      const tempIds = new Set(cloned.map((c) => c.id));
+      setScheduled((prev) => prev.filter((w) => !tempIds.has(w.id)));
+      const msg = error ?? "We couldn't assign this program (0 rows inserted). Please try again.";
+      reportError("Assign program", msg);
+      return { ok: false, error: msg };
     }
+    const tempIds = new Set(cloned.map((c) => c.id));
+    setScheduled((prev) => [...prev.filter((w) => !tempIds.has(w.id)), ...data]);
+    await refreshScheduled();
+    return { ok: true, error: null };
   };
 
-  const assignWorkout = (workout: Workout, athlete: Athlete, date: string) => {
-    const sessionCopy = assignSavedWorkout(workout, athlete, date);
-    setScheduled((prev) => [...prev, sessionCopy]);
+  const assignWorkout = async (
+    workout: Workout,
+    athlete: Athlete,
+    date: string,
+  ): Promise<{ ok: boolean; error: string | null }> => {
+    const normalizedDate = normalizeLocalDateString(date);
+    const sessionCopy = assignSavedWorkout(workout, athlete, normalizedDate);
+    if (!userId) {
+      setScheduled((prev) => [...prev, sessionCopy]);
+      return { ok: true, error: null };
+    }
     if (
-      userId &&
-      canAssignToAthlete({
+      !canAssignToAthlete({
         userId,
-        role: auth.role,
+        role: effectiveRole,
         targetAthleteId: athlete.id,
       })
     ) {
-      void insertScheduledWorkoutsInSupabase([sessionCopy], athlete, exercises).then(
-        ({ data, error }) => {
-          if (error) {
-            reportError("Assign workout", error);
-            return;
-          }
-          if (data.length > 0) {
-            setScheduled((prev) => [...prev.filter((w) => w.id !== sessionCopy.id), ...data]);
-          }
-        },
-      );
+      const msg = "You don't have permission to assign a workout to this athlete.";
+      reportError("Assign workout", msg);
+      return { ok: false, error: msg };
     }
+
+    setScheduled((prev) => [...prev, sessionCopy]);
+    const { data, error } = await insertScheduledWorkoutsInSupabase(
+      [sessionCopy],
+      athlete,
+      exercises,
+      { coachId: userId, actionLabel: "assign this workout" },
+    );
+    if (error || data.length === 0) {
+      setScheduled((prev) => prev.filter((w) => w.id !== sessionCopy.id));
+      const msg = error ?? "We couldn't assign this workout (0 rows inserted). Please try again.";
+      reportError("Assign workout", msg);
+      return { ok: false, error: msg };
+    }
+    setScheduled((prev) => [...prev.filter((w) => w.id !== sessionCopy.id), ...data]);
+    await refreshScheduled();
+    return { ok: true, error: null };
   };
 
   const updateScheduled = (workout: Scheduled) => {
@@ -534,6 +670,7 @@ function useTrainingState() {
     loadErrors,
     clearErrors,
     refreshWorkspace,
+    refreshScheduled,
     athletes,
     programs,
     workouts,
@@ -564,7 +701,9 @@ function useTrainingState() {
     assignWorkout,
     updateScheduled,
     setPrograms: saveProgramsWithSync,
+    saveProgramToLibrary,
     setWorkouts: saveWorkoutsWithSync,
+    saveWorkoutToLibrary,
     setExercises,
     saveExercise,
     createCustomExercise,

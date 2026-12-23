@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowRight,
   ArrowUpRight,
@@ -55,6 +56,7 @@ import { useAuth } from "@/components/auth-context";
 import { AuthPortal } from "@/components/auth-portal";
 import { CoachInviteQrModal } from "@/components/coach-invite-qr-modal";
 import { hasExternalCoach, roleDisplayLabel } from "@/lib/auth";
+import { normalizeLocalDateString } from "@/lib/supabase-mappers";
 import {
   buildCoachInviteUrl,
   classifyScheduledSession,
@@ -149,7 +151,7 @@ export function TrainingApp({ page }: { page: Page }) {
   const t = useTraining();
   const [menu, setMenu] = useState(false);
   const [query, setQuery] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; tone: "success" | "error" } | null>(null);
   const [athleteEditor, setAthleteEditor] = useState<Athlete | "new" | null>(null);
   const [builder, setBuilder] = useState<Workout | "new" | null>(null);
   const [programEditor, setProgramEditor] = useState<{
@@ -179,7 +181,12 @@ export function TrainingApp({ page }: { page: Page }) {
   const [clientToday, setClientToday] = useState<string | null>(null);
   const navigate = useNavigate();
   const athleteView = page === "Athlete companion";
-  const athlete = t.athletes.find((a) => a.id === selectedAthlete) ?? t.athletes[0];
+  const effectiveSelectedAthlete = t.athletes.some((a) => a.id === selectedAthlete)
+    ? selectedAthlete
+    : (auth.user?.id && t.athletes.some((a) => a.id === auth.user?.id)
+        ? auth.user.id
+        : (t.athletes[0]?.id ?? ""));
+  const athlete = t.athletes.find((a) => a.id === effectiveSelectedAthlete) ?? t.athletes[0];
   const viewerMeta = {
     id: auth.profile?.id ?? athlete?.id ?? "",
     role: auth.profile?.role ?? "athlete",
@@ -187,8 +194,8 @@ export function TrainingApp({ page }: { page: Page }) {
   } as const;
   const todayReference = clientToday ? parseISO(clientToday) : parseISO("2026-11-25");
   const todayIso = format(todayReference, "yyyy-MM-dd");
-  const showNotice = (text: string) => {
-    setNotice(text);
+  const showNotice = (text: string, tone: "success" | "error" = "success") => {
+    setNotice({ text, tone });
   };
   useEffect(() => {
     const today = new Date();
@@ -197,7 +204,7 @@ export function TrainingApp({ page }: { page: Page }) {
   }, []);
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(""), 4000);
+    const timer = setTimeout(() => setNotice(null), notice.tone === "error" ? 7000 : 4000);
     return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
@@ -673,6 +680,31 @@ export function TrainingApp({ page }: { page: Page }) {
         </header>
         {programEditor && programEditor.stage === "builder" ? (
           <main className="page-content page-content-builder">
+            {(auth.authError || t.loadErrors.length > 0) && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive"
+              >
+                <div className="space-y-1 flex-1 min-w-0">
+                  {auth.authError && <p>{auth.authError}</p>}
+                  {t.loadErrors.map((err) => (
+                    <p key={err}>{err}</p>
+                  ))}
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-destructive hover:bg-destructive/10 shrink-0"
+                  aria-label="Dismiss error"
+                  onClick={() => {
+                    auth.clearAuthError();
+                    t.clearErrors();
+                  }}
+                >
+                  <X size={13} />
+                </Button>
+              </div>
+            )}
             <ProgramEditor
               key={programEditor.value === "new" ? "new-builder" : programEditor.value.id}
               value={programEditor.value}
@@ -681,13 +713,14 @@ export function TrainingApp({ page }: { page: Page }) {
               onClose={() => setProgramEditor(null)}
               onNotice={showNotice}
               onSave={(p) => {
-                t.setPrograms((prev) =>
-                  prev.some((v) => v.id === p.id)
-                    ? prev.map((v) => (v.id === p.id ? p : v))
-                    : [...prev, p],
-                );
-                setProgramEditor(null);
-                showNotice("Program saved to your library.");
+                void t.saveProgramToLibrary(p).then((res) => {
+                  if (res.error) {
+                    showNotice(res.error, "error");
+                    return;
+                  }
+                  setProgramEditor(null);
+                  showNotice("Program saved to your library.");
+                });
               }}
             />
           </main>
@@ -1516,9 +1549,11 @@ export function TrainingApp({ page }: { page: Page }) {
                         className="input w-auto max-w-48"
                         value={
                           athleteView
-                            ? selectedAthlete
+                            ? effectiveSelectedAthlete
                             : calendarView === "mesocycle" && athleteFilter === "all"
-                              ? (t.athletes[0]?.id ?? "")
+                              ? (auth.user?.id && t.athletes.some((a) => a.id === auth.user?.id)
+                                  ? auth.user.id
+                                  : (t.athletes[0]?.id ?? ""))
                               : athleteFilter
                         }
                         aria-label={athleteView ? "Preview athlete" : "Filter athlete"}
@@ -1563,7 +1598,7 @@ export function TrainingApp({ page }: { page: Page }) {
                     {!t.loading &&
                       t.scheduled.filter((w) =>
                         athleteView
-                          ? w.athleteId === selectedAthlete
+                          ? w.athleteId === effectiveSelectedAthlete
                           : athleteFilter === "all" || w.athleteId === athleteFilter,
                       ).length === 0 && (
                         <div
@@ -1603,9 +1638,9 @@ export function TrainingApp({ page }: { page: Page }) {
                         const events = filterSessionsBySource(
                           t.scheduled.filter(
                             (w) =>
-                              w.date === dateString &&
+                              normalizeLocalDateString(w.date) === dateString &&
                               (athleteView
-                                ? w.athleteId === selectedAthlete
+                                ? w.athleteId === effectiveSelectedAthlete
                                 : athleteFilter === "all" || w.athleteId === athleteFilter),
                           ),
                           sessionSourceFilter,
@@ -1652,10 +1687,14 @@ export function TrainingApp({ page }: { page: Page }) {
                   </>
                 ) : (
                   (() => {
+                    const preferredSelfId =
+                      auth.user?.id && t.athletes.some((a) => a.id === auth.user?.id)
+                        ? auth.user.id
+                        : (t.athletes[0]?.id ?? "");
                     const targetId = athleteView
-                      ? selectedAthlete
+                      ? effectiveSelectedAthlete
                       : athleteFilter === "all"
-                        ? (t.athletes[0]?.id ?? "")
+                        ? preferredSelfId
                         : athleteFilter;
                     const targetAthlete = t.athletes.find((a) => a.id === targetId);
                     return (
@@ -1669,10 +1708,14 @@ export function TrainingApp({ page }: { page: Page }) {
                   })()
                 )}
                 {(() => {
+                  const preferredSelfId =
+                    auth.user?.id && t.athletes.some((a) => a.id === auth.user?.id)
+                      ? auth.user.id
+                      : t.athletes[0]?.id;
                   const targetId = athleteView
-                    ? selectedAthlete
+                    ? effectiveSelectedAthlete
                     : athleteFilter === "all"
-                      ? t.athletes[0]?.id
+                      ? preferredSelfId
                       : athleteFilter;
                   const target = t.athletes.find((a) => a.id === targetId);
                   return target ? (
@@ -1708,16 +1751,24 @@ export function TrainingApp({ page }: { page: Page }) {
       </div>
       {notice && (
         <div
-          role="status"
-          className="fixed bottom-6 right-6 left-6 sm:left-auto sm:max-w-sm z-[60] border border-border bg-card rounded-md p-4 shadow-lg text-xs flex items-center gap-3"
+          role={notice.tone === "error" ? "alert" : "status"}
+          className={`fixed bottom-6 right-6 left-6 sm:left-auto sm:max-w-sm z-[60] border rounded-md p-4 shadow-lg text-xs flex items-center gap-3 ${
+            notice.tone === "error"
+              ? "border-destructive/50 bg-destructive/10 text-destructive"
+              : "border-border bg-card"
+          }`}
         >
-          <Check size={16} className="text-success shrink-0" />
-          {notice}
+          {notice.tone === "error" ? (
+            <AlertTriangle size={16} className="text-destructive shrink-0" />
+          ) : (
+            <Check size={16} className="text-success shrink-0" />
+          )}
+          <span className="flex-1 min-w-0">{notice.text}</span>
           <Button
             variant="ghost"
             size="icon"
             aria-label="Dismiss notification"
-            onClick={() => setNotice("")}
+            onClick={() => setNotice(null)}
           >
             <X />
           </Button>
@@ -1755,13 +1806,40 @@ export function TrainingApp({ page }: { page: Page }) {
           onClose={() => setBuilder(null)}
           onNotice={showNotice}
           onSave={(w, destination) => {
-            if (!destination || destination.library)
-              t.setWorkouts((prev) =>
-                prev.some((v) => v.id === w.id)
-                  ? prev.map((v) => (v.id === w.id ? cloneWorkout(w) : v))
-                  : [...prev, cloneWorkout(w)],
-              );
-            if (destination?.programId)
+            const saveToLibrary = !destination || destination.library;
+            const saveToProgram = Boolean(destination?.programId);
+            if (saveToLibrary) {
+              void t.saveWorkoutToLibrary(w).then((res) => {
+                if (res.error) {
+                  showNotice(res.error, "error");
+                  return;
+                }
+                const savedWorkout = res.id ? { ...cloneWorkout(w), id: res.id } : cloneWorkout(w);
+                if (destination?.programId) {
+                  t.setPrograms((prev) =>
+                    prev.map((p) =>
+                      p.id === destination.programId
+                        ? {
+                            ...p,
+                            days: [
+                              ...p.days,
+                              { day: destination.day, workout: cloneWorkout(savedWorkout) },
+                            ],
+                          }
+                        : p,
+                    ),
+                  );
+                }
+                setBuilder(null);
+                showNotice(
+                  saveToProgram
+                    ? "Workout saved to your library and the selected program day."
+                    : "Workout saved to your library.",
+                );
+              });
+              return;
+            }
+            if (destination?.programId) {
               t.setPrograms((prev) =>
                 prev.map((p) =>
                   p.id === destination.programId
@@ -1772,12 +1850,9 @@ export function TrainingApp({ page }: { page: Page }) {
                     : p,
                 ),
               );
+            }
             setBuilder(null);
-            showNotice(
-              destination?.programId
-                ? "Workout saved to the selected program day."
-                : "Workout saved to your library.",
-            );
+            showNotice("Workout saved to the selected program day.");
           }}
         />
       )}
@@ -1795,9 +1870,14 @@ export function TrainingApp({ page }: { page: Page }) {
           {...(assigning.athleteId ? { defaultAthleteId: assigning.athleteId } : {})}
           onClose={() => setAssigning(null)}
           onSave={(p, a, date, dayMapping) => {
-            t.assign(p, a, date, dayMapping);
-            setAssigning(null);
-            showNotice(`${p.name} assigned to ${a.name}.`);
+            void t.assign(p, a, date, dayMapping).then((res) => {
+              if (res.error) {
+                showNotice(res.error, "error");
+                return;
+              }
+              setAssigning(null);
+              showNotice(`${p.name} assigned to ${a.name}.`);
+            });
           }}
         />
       )}
@@ -1806,9 +1886,14 @@ export function TrainingApp({ page }: { page: Page }) {
           workout={assigningWorkout}
           onClose={() => setAssigningWorkout(null)}
           onSave={(w, a, date) => {
-            t.assignWorkout(w, a, date);
-            setAssigningWorkout(null);
-            showNotice(`${w.name} assigned to ${a.name}. Library template kept reusable.`);
+            void t.assignWorkout(w, a, date).then((res) => {
+              if (res.error) {
+                showNotice(res.error, "error");
+                return;
+              }
+              setAssigningWorkout(null);
+              showNotice(`${w.name} assigned to ${a.name}. Library template kept reusable.`);
+            });
           }}
         />
       )}

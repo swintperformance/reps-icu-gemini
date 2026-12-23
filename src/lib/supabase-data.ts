@@ -1,7 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { calculateWorkload } from "./strength-workload-adapter";
-import { friendlySupabaseError } from "./supabase-errors";
+import { detailedSupabaseError, friendlySupabaseError } from "./supabase-errors";
 import { normalizeInviteCode } from "./onboarding";
 import {
   formatDaySlot,
@@ -13,6 +13,7 @@ import {
   mapScheduledWorkoutRow,
   mapSupabaseExerciseRow,
   mapWorkoutLibraryRow,
+  normalizeLocalDateString,
   serializeFlagReason,
   type SupabaseCoachExerciseDefaultRow,
   type SupabaseExerciseRow,
@@ -83,15 +84,29 @@ export async function loadSupabaseWorkspace(params: {
       .limit(200),
     restTable("exercises").select("*").order("name", { ascending: true }),
     isCoachCapable
-      ? supabase.from("program_templates").select("*").order("created_at", { ascending: false })
+      ? supabase
+          .from("program_templates")
+          .select("*")
+          .eq("coach_id", userId)
+          .order("created_at", { ascending: false })
       : Promise.resolve({ data: [] as SupabaseProgramTemplateRow[], error: null }),
     isCoachCapable
       ? supabase.from("program_template_days").select("*")
       : Promise.resolve({ data: [] as SupabaseProgramTemplateDayRow[], error: null }),
     isCoachCapable
-      ? supabase.from("workout_library").select("*").order("created_at", { ascending: false })
+      ? supabase
+          .from("workout_library")
+          .select("*")
+          .eq("coach_id", userId)
+          .order("created_at", { ascending: false })
       : Promise.resolve({ data: [] as SupabaseWorkoutLibraryRow[], error: null }),
-    restTable("scheduled_workouts").select("*").order("scheduled_date", { ascending: true }),
+    (isCoachCapable
+      ? restTable("scheduled_workouts").select("*")
+      : restTable("scheduled_workouts").select("*").eq("athlete_id", userId)
+    )
+      .order("scheduled_date", { ascending: true })
+      .order("week_number", { ascending: true })
+      .order("id", { ascending: true }),
     restTable("max_review_queue").select("*").order("created_at", { ascending: false }),
     isCoachCapable
       ? restTable("coach_exercise_defaults")
@@ -197,6 +212,19 @@ function isTableMissingError(rawError: unknown): boolean {
     code === "42P01" ||
     msg.includes("could not find the table") ||
     (msg.includes("relation") && msg.includes("does not exist"))
+  );
+}
+
+function isMissingColumnError(rawError: unknown): boolean {
+  if (!rawError || typeof rawError !== "object") return false;
+  const obj = rawError as { code?: unknown; message?: unknown };
+  const code = typeof obj.code === "string" ? obj.code.toUpperCase() : "";
+  const msg = typeof obj.message === "string" ? obj.message.toLowerCase() : "";
+  return (
+    code === "PGRST204" ||
+    code === "42703" ||
+    (msg.includes("could not find") && msg.includes("column")) ||
+    (msg.includes("column") && msg.includes("does not exist"))
   );
 }
 
@@ -373,21 +401,48 @@ export async function saveProgramToSupabase(
   program: Program,
   coachId: string,
 ): Promise<{ id: string | null; error: string | null }> {
-  let programId = isUuid(program.id) ? program.id : "";
-  if (programId) {
-    const { error } = await supabase
+  const cleanCoachId = coachId.trim();
+  if (!cleanCoachId) {
+    return { id: null, error: "Please sign in as a coach before saving a program." };
+  }
+  const title = program.name.trim();
+  if (!title) {
+    return { id: null, error: "Please enter a program title before saving." };
+  }
+
+  let programId = "";
+  if (isUuid(program.id)) {
+    const { data, error } = await supabase
       .from("program_templates")
-      .update({ title: program.name, num_weeks: program.weeks })
-      .eq("id", programId);
-    if (error) return { id: null, error: friendlySupabaseError("save this program", error) };
+      .upsert(
+        {
+          id: program.id,
+          coach_id: cleanCoachId,
+          title,
+          num_weeks: program.weeks,
+        },
+        { onConflict: "id" },
+      )
+      .select("id")
+      .single();
+    if (error || !data?.id) {
+      return {
+        id: null,
+        error: detailedSupabaseError("save this program", error ?? new Error("No program row returned")),
+      };
+    }
+    programId = data.id;
   } else {
     const { data, error } = await supabase
       .from("program_templates")
-      .insert({ coach_id: coachId, title: program.name, num_weeks: program.weeks })
+      .insert({ coach_id: cleanCoachId, title, num_weeks: program.weeks })
       .select("id")
       .single();
-    if (error || !data) {
-      return { id: null, error: friendlySupabaseError("create this program", error) };
+    if (error || !data?.id) {
+      return {
+        id: null,
+        error: detailedSupabaseError("create this program", error ?? new Error("No program row returned")),
+      };
     }
     programId = data.id;
   }
@@ -396,7 +451,9 @@ export async function saveProgramToSupabase(
     .from("program_template_days")
     .delete()
     .eq("program_id", programId);
-  if (delError) return { id: programId, error: friendlySupabaseError("update program days", delError) };
+  if (delError) {
+    return { id: programId, error: detailedSupabaseError("update program days", delError) };
+  }
 
   if (program.days.length > 0) {
     const dayRows = program.days.map((d) => {
@@ -406,13 +463,17 @@ export async function saveProgramToSupabase(
         day_slot: daySlot,
         week_number: weekNumber,
         mesocycle_index: Math.floor((weekNumber - 1) / Math.max(1, program.blockLength)) + 1,
-        title: d.workout.name,
+        title: d.workout.name.trim() || d.workout.name,
         raw_text: null,
-        blocks: normalizeBlocksForSave(d.workout.blocks) as unknown as NonNullable<Json>,
+        blocks: normalizeBlocksForSave(
+          structuredClone(d.workout.blocks),
+        ) as unknown as NonNullable<Json>,
       };
     });
     const { error: insError } = await supabase.from("program_template_days").insert(dayRows);
-    if (insError) return { id: programId, error: friendlySupabaseError("save program days", insError) };
+    if (insError) {
+      return { id: programId, error: detailedSupabaseError("save program days", insError) };
+    }
   }
 
   return { id: programId, error: null };
@@ -422,50 +483,111 @@ export async function saveWorkoutToSupabase(
   workout: Workout,
   coachId: string,
 ): Promise<{ id: string | null; error: string | null }> {
-  if (isUuid(workout.id)) {
-    const { error } = await supabase
-      .from("workout_library")
-      .update({
-        title: workout.name,
-        blocks: normalizeBlocksForSave(workout.blocks) as unknown as NonNullable<Json>,
-      })
-      .eq("id", workout.id);
-    return { id: workout.id, error: error ? friendlySupabaseError("save this workout", error) : null };
+  const cleanCoachId = coachId.trim();
+  if (!cleanCoachId) {
+    return { id: null, error: "Please sign in as a coach before saving a workout." };
   }
+  const title = workout.name.trim();
+  if (!title) {
+    return { id: null, error: "Please enter a workout title before saving to your library." };
+  }
+  const blocks = normalizeBlocksForSave(
+    structuredClone(workout.blocks),
+  ) as unknown as NonNullable<Json>;
+
+  if (isUuid(workout.id)) {
+    const { data, error } = await supabase
+      .from("workout_library")
+      .upsert(
+        {
+          id: workout.id,
+          coach_id: cleanCoachId,
+          title,
+          raw_text: null,
+          blocks,
+        },
+        { onConflict: "id" },
+      )
+      .select("id")
+      .single();
+    if (error || !data?.id) {
+      return {
+        id: null,
+        error: detailedSupabaseError("save this workout", error ?? new Error("No workout row returned")),
+      };
+    }
+    return { id: data.id, error: null };
+  }
+
   const { data, error } = await supabase
     .from("workout_library")
     .insert({
-      coach_id: coachId,
-      title: workout.name,
+      coach_id: cleanCoachId,
+      title,
       raw_text: null,
-      blocks: normalizeBlocksForSave(workout.blocks) as unknown as NonNullable<Json>,
+      blocks,
     })
     .select("id")
     .single();
-  if (error || !data) {
-    return { id: null, error: friendlySupabaseError("save this workout", error) };
+  if (error || !data?.id) {
+    return {
+      id: null,
+      error: detailedSupabaseError("save this workout", error ?? new Error("No workout row returned")),
+    };
   }
   return { id: data.id, error: null };
+}
+
+export async function fetchScheduledWorkoutsFromSupabase(params: {
+  userId: string;
+  isCoachCapable: boolean;
+  programNameById?: Map<string, string>;
+}): Promise<{ data: Scheduled[]; error: string | null }> {
+  const { userId, isCoachCapable, programNameById = new Map<string, string>() } = params;
+  const baseQuery = isCoachCapable
+    ? restTable("scheduled_workouts").select("*")
+    : restTable("scheduled_workouts").select("*").eq("athlete_id", userId);
+  const { data, error } = await baseQuery
+    .order("scheduled_date", { ascending: true })
+    .order("week_number", { ascending: true })
+    .order("id", { ascending: true });
+  if (error) {
+    return { data: [], error: detailedSupabaseError("load scheduled workouts", error) };
+  }
+  const rows = (data ?? []) as unknown as SupabaseScheduledWorkoutRow[];
+  return {
+    data: rows.map((row) => mapScheduledWorkoutRow(row, programNameById)),
+    error: null,
+  };
 }
 
 export async function insertScheduledWorkoutsInSupabase(
   sessions: Scheduled[],
   athlete: Athlete,
   exercises: Exercise[],
+  options?: { coachId?: string; actionLabel?: string },
 ): Promise<{ data: Scheduled[]; error: string | null }> {
-  if (sessions.length === 0) return { data: [], error: null };
-  const rows = sessions.map((s) => {
+  if (sessions.length === 0) {
+    return {
+      data: [],
+      error: "No workouts were prepared to schedule. Please try again.",
+    };
+  }
+  const actionLabel = options?.actionLabel ?? "assign this program";
+  const baseRows = sessions.map((s) => {
     const planned = calculateWorkload(s, athlete, "planned", exercises);
     const { daySlot, weekNumber } = formatDaySlot(s.dayOffset ?? 1);
     return {
       athlete_id: s.athleteId,
       source_program_id: s.programId && isUuid(s.programId) ? s.programId : null,
-      scheduled_date: s.date,
+      scheduled_date: normalizeLocalDateString(s.date),
       day_slot: daySlot,
       week_number: weekNumber,
       mesocycle_index: 1,
-      title: s.name,
-      prescribed_blocks: normalizeBlocksForSave(s.blocks) as unknown as NonNullable<Json>,
+      title: s.name.trim() || s.name,
+      prescribed_blocks: normalizeBlocksForSave(
+        structuredClone(s.blocks),
+      ) as unknown as NonNullable<Json>,
       logged_blocks: [] as unknown as NonNullable<Json>,
       planned_mech_stress: Number(planned.S_mech.toFixed(2)),
       planned_met_stress: Number(planned.S_met.toFixed(2)),
@@ -479,10 +601,30 @@ export async function insertScheduledWorkoutsInSupabase(
     };
   });
 
-  const { data, error } = await restTable("scheduled_workouts")
-    .insert(rows as never)
+  const cleanCoachId = options?.coachId?.trim();
+  const rowsWithCoach = cleanCoachId
+    ? baseRows.map((row) => ({ ...row, assigned_by_coach_id: cleanCoachId }))
+    : baseRows;
+
+  let result = await restTable("scheduled_workouts")
+    .insert(rowsWithCoach as never)
     .select("*");
-  if (error) return { data: [], error: friendlySupabaseError("assign this program", error) };
+  if (result.error && cleanCoachId && isMissingColumnError(result.error)) {
+    result = await restTable("scheduled_workouts")
+      .insert(baseRows as never)
+      .select("*");
+  }
+
+  const { data, error } = result;
+  if (error || !data || data.length === 0) {
+    return {
+      data: [],
+      error: detailedSupabaseError(
+        actionLabel,
+        error ?? new Error("Insert returned 0 rows — no workout was scheduled."),
+      ),
+    };
+  }
   const programNameById = new Map<string, string>();
   for (const s of sessions) {
     if (s.programId && s.programName) programNameById.set(s.programId, s.programName);
@@ -538,7 +680,7 @@ export async function updateScheduledWorkoutInSupabase(
     } as never)
     .eq("id", workout.id);
 
-  return { error: error ? friendlySupabaseError("save your workout progress", error) : null };
+  return { error: error ? detailedSupabaseError("save your workout progress", error) : null };
 }
 
 function callRpc(name: string, args?: Record<string, unknown>) {

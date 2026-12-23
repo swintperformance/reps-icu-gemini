@@ -197,4 +197,30 @@ describe("Unilateral/contralateral R/L interval splitting", () => {
     assert.equal(single.S_neuro, 0);
     assert.equal(bothSides.S_neuro, 0);
   });
+
+  it("recomputes circuit duration immediately when toggling R/L sides even with block roundInterval", () => {
+    const baseCircuit: Block = {
+      id: "c-int",
+      blockType: "circuit",
+      roundInterval: 120,
+      exercise: "Bird Dog",
+      percent: null,
+      effort: "MP",
+      effortMode: "MP",
+      side_mode: "none",
+      sets: [
+        { reps: 1, weight: null, weightSource: null, done: false, interval: 45, workSeconds: 30, restIntervalSec: 15 },
+      ],
+    };
+    const singleSec = computeBlockDurationSec(baseCircuit);
+    const perSideSec = computeBlockDurationSec({ ...baseCircuit, side_mode: "per_side" });
+    const splitSec = computeBlockDurationSec({
+      ...baseCircuit,
+      side_mode: "alternating_split",
+      per_side_work_sec: [20, 40],
+    });
+    assert.equal(singleSec, 120);
+    assert.equal(perSideSec, 165); // 120 + extra 45s for second side
+    assert.equal(splitSec, 165); // 120 + ((20+15)+(40+15) - (30+15))
+  });
 });

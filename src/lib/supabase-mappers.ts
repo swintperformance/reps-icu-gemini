@@ -183,6 +183,29 @@ export function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
+/**
+ * Normalizes a date value to a local calendar date string (YYYY-MM-DD)
+ * without UTC/timezone drift.
+ * - Pure YYYY-MM-DD strings are returned unchanged.
+ * - Midnight-UTC ISO timestamps (e.g. Postgres date columns) preserve their date component.
+ * - Non-midnight ISO timestamps and Date objects are formatted in local time.
+ */
+export function normalizeLocalDateString(raw: string | Date | null | undefined): string {
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? format(new Date(), "yyyy-MM-dd") : format(raw, "yyyy-MM-dd");
+  }
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return format(new Date(), "yyyy-MM-dd");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}[T\s]00:00:00(?:\.0+)?(?:Z|[+-]00:?00)$/i.test(trimmed)) {
+    return trimmed.slice(0, 10);
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) return format(parsed, "yyyy-MM-dd");
+  const prefix = trimmed.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(prefix) ? prefix : format(new Date(), "yyyy-MM-dd");
+}
+
 export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
   const defaults = inferExerciseDefaultsFromName(row.name);
   const rawMode = row.default_effort_mode?.trim().toUpperCase();
@@ -431,7 +454,7 @@ export function mapScheduledWorkoutRow(
         }
       : null,
     athleteId: row.athlete_id,
-    date: row.scheduled_date.slice(0, 10),
+    date: normalizeLocalDateString(row.scheduled_date),
     completed,
     completedAt: row.completed_at,
     status,

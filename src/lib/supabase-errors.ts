@@ -6,16 +6,39 @@
 function extractMessage(rawError: unknown): string {
   if (typeof rawError === 'string') return rawError.trim();
   if (rawError && typeof rawError === 'object') {
-    const obj = rawError as { message?: unknown; error_description?: unknown; code?: unknown };
+    const obj = rawError as {
+      message?: unknown;
+      error_description?: unknown;
+      code?: unknown;
+      details?: unknown;
+      hint?: unknown;
+    };
     const parts: string[] = [];
     if (typeof obj.code === 'string' && obj.code.trim()) parts.push(obj.code.trim());
     if (typeof obj.message === 'string' && obj.message.trim()) parts.push(obj.message.trim());
     else if (typeof obj.error_description === 'string' && obj.error_description.trim()) {
       parts.push(obj.error_description.trim());
     }
+    if (typeof obj.details === 'string' && obj.details.trim()) {
+      parts.push(`details: ${obj.details.trim()}`);
+    }
+    if (typeof obj.hint === 'string' && obj.hint.trim()) {
+      parts.push(`hint: ${obj.hint.trim()}`);
+    }
     return parts.join(' ').trim();
   }
   return '';
+}
+
+export function formatRawSupabaseError(rawError: unknown): string {
+  return extractMessage(rawError);
+}
+
+export function detailedSupabaseError(action: string, rawError: unknown): string {
+  const friendly = friendlySupabaseError(action, rawError);
+  const raw = extractMessage(rawError);
+  if (!raw || friendly.includes(raw)) return friendly;
+  return `${friendly} [${raw}]`;
 }
 
 export function isSessionMissingError(rawError: unknown): boolean {
