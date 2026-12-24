@@ -7,6 +7,7 @@ import { BlockLibraryView } from "@/components/block-library-view";
 import { ExerciseEditorModal, ExerciseLibraryView } from "@/components/exercise-library-view";
 import { PendingOneRmReviewsPanel } from "@/components/pending-reviews-panel";
 import { ProgramBuilderWorkspace } from "@/components/program-builder-views";
+import { RemoveAssignedProgramDialog } from "@/components/remove-program-dialog";
 import { SessionBlocks } from "@/components/session-blocks";
 import { AssignDialog, ProgramEditor, TrainingApp } from "@/components/training-app";
 import { TrainingProvider } from "@/components/training-context";
@@ -24,6 +25,7 @@ import {
   type Program,
   type SavedBlock,
   type Scheduled,
+  type Workout,
 } from "@/lib/training";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -1681,6 +1683,423 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
     );
     expect(screen.getByTestId("player-block-type-0")).toHaveTextContent("List");
     expect(screen.queryByTestId("player-block-timer-mode-0")).not.toBeInTheDocument();
+  });
+
+  it("renders compact L/R toggle in card header for bilateral/unilateral/split exercises, hides on Cat-Cow, offers + Attr fallback, and recalculates durations", () => {
+    const workout: Workout = {
+      id: "w-bilat-ui",
+      name: "Prep Day",
+      category: "Mobility",
+      blocks: [
+        {
+          id: "blk-prep",
+          blockType: "list",
+          title: "PREP",
+          exercise: "Lat Stretch",
+          isUnilateral: false,
+          percent: null,
+          effort: "MP",
+          effortMode: "MP",
+          sets: [
+            {
+              reps: 1,
+              weight: null,
+              weightSource: null,
+              done: false,
+              interval: 45,
+              intervalSec: 45,
+              workSeconds: 30,
+              workIntervalSec: 30,
+              restIntervalSec: 15,
+            },
+          ],
+          subExercises: [
+            {
+              id: "sub-cat",
+              exercise: "Cat-Cow",
+              isUnilateral: false,
+              percent: null,
+              effort: "MP",
+              effortMode: "MP",
+              sets: [
+                {
+                  reps: 1,
+                  weight: null,
+                  weightSource: null,
+                  done: false,
+                  interval: 30,
+                  intervalSec: 30,
+                  workSeconds: 30,
+                  workIntervalSec: 30,
+                  restIntervalSec: 0,
+                },
+              ],
+            },
+            {
+              id: "sub-sl",
+              exercise: "Single-Leg RDL",
+              isUnilateral: true,
+              side_mode: "none",
+              percent: null,
+              effort: "RE",
+              sets: [
+                {
+                  reps: 8,
+                  weight: null,
+                  weightSource: null,
+                  done: false,
+                  interval: 60,
+                  intervalSec: 60,
+                  workSeconds: 0,
+                },
+              ],
+            },
+            {
+              id: "sub-custom",
+              exercise: "Custom Mystery Drill",
+              percent: null,
+              effort: "MP",
+              effortMode: "MP",
+              sets: [
+                {
+                  reps: 1,
+                  weight: null,
+                  weightSource: null,
+                  done: false,
+                  interval: 20,
+                  intervalSec: 20,
+                  workSeconds: 0,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const prog: Program = {
+      id: "p-bilat-ui",
+      name: "Prep Program",
+      weeks: 1,
+      blockLength: 4,
+      category: "Mobility",
+      days: [{ day: 0, workout }],
+    };
+
+    function BilatHarness() {
+      const [state, setState] = useState(prog);
+      return (
+        <ProgramBuilderWorkspace
+          program={state}
+          tab="week"
+          workouts={[workout]}
+          athletes={sampleAthletes}
+          exercises={sampleExercises}
+          savedBlocks={sampleSavedBlocks}
+          onSaveBlockTemplate={(sb) => sb}
+          onCreateExercise={() => sampleExercises[0]!}
+          onChangeProgram={setState}
+          onEditWorkout={() => undefined}
+        />
+      );
+    }
+
+    const { unmount } = render(<BilatHarness />);
+
+    // ONLY unilateral Single-Leg RDL (isUnilateral: true) shows compact L/R in card header (.coach-prog-ex-name-row)
+    const slToggle = screen.getByTestId("week-ex-side-toggle-0-0-2");
+    expect(slToggle).toHaveTextContent("L/R");
+    expect(slToggle).toHaveAttribute("aria-pressed", "false");
+    expect(slToggle.closest(".coach-prog-ex-name-row")).not.toBeNull();
+
+    // Bilateral Lat Stretch, centered Cat-Cow, and metadata-less Custom Mystery Drill NEVER show header L/R
+    expect(screen.queryByTestId("week-ex-side-toggle-0-0-0")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("week-ex-side-toggle-0-0-1")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("week-ex-side-toggle-0-0-3")).not.toBeInTheDocument();
+
+    // Initial total: 45 + 30 + 60 + 20 = 155s -> 02:35
+    expect(screen.getByTestId("week-block-duration-0-0")).toHaveTextContent("02:35");
+    expect(screen.getByTestId("week-day-duration-0")).toHaveTextContent("02:35");
+
+    // Toggle header L/R ON -> Single-Leg RDL doubles (60 -> 120s), total becomes 215s (03:35)
+    fireEvent.click(slToggle);
+    expect(slToggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("week-block-duration-0-0")).toHaveTextContent("03:35");
+    expect(screen.getByTestId("week-day-duration-0")).toHaveTextContent("03:35");
+
+    // Bilateral Lat Stretch and metadata-less Custom Mystery Drill also NEVER show L/R inside + Attr menu
+    fireEvent.click(screen.getByTestId("week-ex-attr-btn-0-0-0"));
+    expect(screen.queryByTestId("week-ex-attr-side-toggle-0-0-0")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("week-ex-attr-btn-0-0-3"));
+    expect(screen.queryByTestId("week-ex-attr-side-toggle-0-0-3")).not.toBeInTheDocument();
+
+    // Delete individual exercise -> immediately removes with Undo toast; clicking Undo restores it
+    expect(screen.getByText("Custom Mystery Drill")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("week-ex-remove-0-0-3"));
+    expect(screen.queryByText("Custom Mystery Drill")).not.toBeInTheDocument();
+    const undoToast = screen.getByTestId("program-builder-undo-toast");
+    expect(undoToast).toHaveTextContent("Removed Custom Mystery Drill.");
+    fireEvent.click(within(undoToast).getByRole("button", { name: "Undo" }));
+    expect(screen.getByText("Custom Mystery Drill")).toBeInTheDocument();
+    unmount();
+
+    // Athlete view remains strictly read-only (no side toggle buttons)
+    const scheduled: Scheduled = {
+      ...workout,
+      athleteId: sampleAthletes[0]!.id,
+      date: "2026-12-24",
+      completed: false,
+    };
+    const { unmount: unmountAthlete } = render(
+      <SessionBlocks
+        workout={scheduled}
+        athlete={sampleAthletes[0]}
+        steps={sessionSteps(scheduled)}
+        activeStepIndex={0}
+        onChangeWorkout={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /L\/R/i })).not.toBeInTheDocument();
+    unmountAthlete();
+  });
+
+  it("opens RemoveAssignedProgramDialog protecting completed logs by default and allowing full removal", () => {
+    const onConfirm = vi.fn();
+    const batch = {
+      key: "prog-1::ath-1::2026-12-01",
+      programId: "prog-1",
+      programName: "Strength Block",
+      athleteId: "ath-1",
+      startDate: "2026-12-01",
+      completedCount: 1,
+      incompleteCount: 2,
+      sessions: [
+        {
+          id: "done-1",
+          name: "Day 1",
+          category: "Strength",
+          blocks: [],
+          athleteId: "ath-1",
+          date: "2026-12-01",
+          completed: true,
+          completedAt: "2026-12-01T10:00:00Z",
+          programId: "prog-1",
+        },
+        {
+          id: "todo-1",
+          name: "Day 2",
+          category: "Strength",
+          blocks: [],
+          athleteId: "ath-1",
+          date: "2026-12-03",
+          completed: false,
+          programId: "prog-1",
+        },
+        {
+          id: "todo-2",
+          name: "Day 3",
+          category: "Strength",
+          blocks: [],
+          athleteId: "ath-1",
+          date: "2026-12-05",
+          completed: false,
+          programId: "prog-1",
+        },
+      ],
+    };
+
+    render(
+      <RemoveAssignedProgramDialog
+        batch={batch}
+        athleteName="Alex"
+        onClose={() => undefined}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // Default option protects completed logs
+    expect(screen.getByTestId("remove-program-option-incomplete")).toBeChecked();
+    expect(screen.getByTestId("confirm-remove-program-btn")).toHaveTextContent("Remove 2 workouts");
+    fireEvent.click(screen.getByTestId("confirm-remove-program-btn"));
+    expect(onConfirm).toHaveBeenCalledWith("incomplete_future", ["todo-1", "todo-2"], 1);
+
+    // Switching to "all" removes every session in the assignment
+    onConfirm.mockClear();
+    fireEvent.click(screen.getByTestId("remove-program-option-all"));
+    expect(screen.getByTestId("confirm-remove-program-btn")).toHaveTextContent("Remove 3 workouts");
+    fireEvent.click(screen.getByTestId("confirm-remove-program-btn"));
+    expect(onConfirm).toHaveBeenCalledWith("all", ["done-1", "todo-1", "todo-2"], 0);
+  });
+
+  it("renders single-row compact builder block header and Athlete View Interval parity with read-only L/R badge", () => {
+    const weightedCatalogEx: Exercise = {
+      ...sampleExercises[0]!,
+      id: "ex-weighted-prep",
+      name: "Weighted Mobility Prep",
+      category: "Mobility/Isometric",
+      requiresWeight: true,
+      defaultLoadType: "1rm",
+      loadBasis: "1rm",
+      isUnilateral: true,
+    };
+
+    const workout: Workout = {
+      id: "w-interval-parity",
+      name: "Interval Parity",
+      category: "Mobility",
+      blocks: [
+        {
+          id: "blk-list-int",
+          title: "PREP LIST",
+          blockType: "list",
+          exercise: "Weighted Mobility Prep",
+          isUnilateral: true,
+          side_mode: "per_side",
+          side_labels: ["L", "R"],
+          attributes: ["interval"],
+          percent: null,
+          effort: "MP",
+          effortMode: "MP",
+          sets: [
+            {
+              reps: 1,
+              weight: null,
+              weightSource: null,
+              done: false,
+              interval: 45,
+              intervalSec: 45,
+              workSeconds: 0,
+            },
+          ],
+        },
+        {
+          id: "blk-circuit-hdr",
+          title: "STRENGTH",
+          blockType: "circuit",
+          roundInterval: 180,
+          exercise: "Back Squat",
+          isUnilateral: false,
+          percent: 75,
+          effort: "RE",
+          sets: [
+            { reps: 5, weight: null, weightSource: null, done: false, interval: 180, workSeconds: 0 },
+            { reps: 5, weight: null, weightSource: null, done: false, interval: 180, workSeconds: 0 },
+          ],
+        },
+      ],
+    };
+
+    const prog: Program = {
+      id: "p-hdr-parity",
+      name: "Header Parity",
+      weeks: 1,
+      blockLength: 4,
+      category: "Strength",
+      days: [{ day: 0, workout }],
+    };
+
+    const { unmount } = render(
+      <ProgramBuilderWorkspace
+        program={prog}
+        tab="week"
+        workouts={[workout]}
+        athletes={sampleAthletes}
+        exercises={[...sampleExercises, weightedCatalogEx]}
+        savedBlocks={sampleSavedBlocks}
+        onChangeProgram={() => undefined}
+        onEditWorkout={() => undefined}
+      />,
+    );
+
+    // Single compact block header row holds title wrap, controls inline (type/Rnds/Int), and actions (duration/save/delete)
+    const blockHead = screen
+      .getByTestId("week-block-title-0-1")
+      .closest(".coach-prog-block-head") as HTMLElement;
+    expect(blockHead).not.toBeNull();
+    expect(blockHead.querySelector(".coach-prog-block-title-wrap")).not.toBeNull();
+    expect(blockHead.querySelector(".coach-prog-block-controls-inline")).not.toBeNull();
+    expect(blockHead.querySelector(".coach-prog-block-actions")).not.toBeNull();
+    expect(within(blockHead).getByTestId("week-block-type-0-1")).toBeInTheDocument();
+    expect(within(blockHead).getByTestId("week-block-rounds-0-1")).toBeInTheDocument();
+    expect(within(blockHead).getByTestId("week-block-interval-0-1")).toBeInTheDocument();
+    expect(within(blockHead).getByTestId("week-block-duration-0-1")).toBeInTheDocument();
+    expect(within(blockHead).getByTestId("week-block-save-0-1")).toBeInTheDocument();
+    unmount();
+
+    // Athlete View list mode shows Interval (45s) instead of Weight ("Open") and Time ("— s"),
+    // and shows read-only 2× L/R badge without duplicating set rows
+    const scheduled: Scheduled = {
+      ...workout,
+      blocks: [workout.blocks[0]!],
+      athleteId: sampleAthletes[0]!.id,
+      date: "2026-12-24",
+      completed: false,
+    };
+    const { unmount: unmountAthlete } = render(
+      <SessionBlocks
+        workout={scheduled}
+        athlete={sampleAthletes[0]}
+        exercises={[...sampleExercises, weightedCatalogEx]}
+        steps={sessionSteps(scheduled)}
+        activeStepIndex={0}
+        onChangeWorkout={() => undefined}
+      />,
+    );
+    expect(screen.getByText("Interval")).toBeInTheDocument();
+    expect(screen.queryByText("Weight")).not.toBeInTheDocument();
+    expect(screen.queryByText("Time")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Open")).not.toBeInTheDocument();
+    const intervalInput = screen.getByLabelText("Weighted Mobility Prep set 1 interval") as HTMLInputElement;
+    expect(intervalInput.value).toBe("45");
+    expect(screen.getByTestId("player-side-badge-0-blk-list-int")).toHaveTextContent("R/L");
+    expect(screen.queryByRole("button", { name: /L\/R/i })).not.toBeInTheDocument();
+    expect(screen.getAllByText("Set 1")).toHaveLength(1);
+    unmountAthlete();
+
+    // Verbose limb labels (e.g., Bird Dog "R Arm / L Leg") still render as a compact "R/L" pill
+    // with min-w-0 containment while keeping 2x timer queue side segments intact.
+    const birdDogScheduled: Scheduled = {
+      ...scheduled,
+      id: "sched-bird-dog-badge",
+      blocks: [
+        {
+          id: "blk-bd",
+          title: "Core Prep",
+          blockType: "list",
+          exercise: "Bird Dog",
+          effort: "Movement Prep",
+          attributes: ["interval"],
+          percent: null,
+          isUnilateral: true,
+          side_mode: "per_side",
+          side_labels: ["R Arm / L Leg", "L Arm / R Leg"],
+          timerEnabled: true,
+          sets: [{ reps: 1, workSeconds: 0, weight: null, weightSource: null, done: false, interval: 60, intervalSec: 60 }],
+        },
+      ],
+    };
+    const birdDogSteps = sessionSteps(birdDogScheduled);
+    expect(birdDogSteps[0]?.sideSegments).toHaveLength(2);
+    expect(birdDogSteps[0]?.sideSegments?.[0]?.label).toBe("Bird Dog — R Arm / L Leg");
+    expect(birdDogSteps[0]?.sideSegments?.[1]?.label).toBe("Bird Dog — L Arm / R Leg");
+
+    const { unmount: unmountBd } = render(
+      <SessionBlocks
+        workout={birdDogScheduled}
+        athlete={sampleAthletes[0]}
+        exercises={sampleExercises}
+        steps={birdDogSteps}
+        activeStepIndex={0}
+        onChangeWorkout={() => undefined}
+      />,
+    );
+    const bdBadge = screen.getByTestId("player-side-badge-0-blk-bd");
+    expect(bdBadge.textContent).toBe("R/L");
+    expect(bdBadge).toHaveAttribute("title", "Runs R Arm / L Leg then L Arm / R Leg (2×)");
+    expect(bdBadge.closest(".player-exercise-left")).toHaveClass("min-w-0");
+    expect(bdBadge.parentElement).toHaveClass("min-w-0", "flex", "flex-wrap");
+    expect(screen.getByLabelText("Bird Dog set 1 interval")).toHaveValue(60);
+    unmountBd();
   });
 });
 

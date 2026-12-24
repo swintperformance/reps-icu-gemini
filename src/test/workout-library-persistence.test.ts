@@ -460,6 +460,11 @@ describe("workout_library persistence and copy-on-assign", () => {
     expect(okRes.error).toBeNull();
     expect(okRes.data).toHaveLength(1);
     expect(okRes.data[0]?.date).toBe("2026-12-23");
+    const insertedRow = mockHolder.current!.store.tables["scheduled_workouts"]?.[0];
+    expect(insertedRow?.["completed_mech_stress"]).toBe(0);
+    expect(insertedRow?.["completed_met_stress"]).toBe(0);
+    expect(insertedRow?.["completed_neuro_stress"]).toBe(0);
+    expect(insertedRow?.["completed_at"]).toBeNull();
 
     mockHolder.recordedOrder = [];
     mockHolder.recordedEq = [];

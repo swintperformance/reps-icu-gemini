@@ -13,6 +13,7 @@ import {
   Pencil,
   Timer,
   Trash2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ExerciseEditorModal } from "@/components/exercise-library-view";
@@ -60,6 +61,7 @@ import {
   inferImplementCountFromName,
   insertBlockItem,
   instantiateSavedBlock,
+  isEligibleForBilateralSideToggle,
   isListBlock,
   isRestBlock,
   isRestBlockItem,
@@ -78,11 +80,13 @@ import {
   resolveAutoProjectedRir,
   resolveFinalSetRir,
   resolveSetTestMode,
+  resolveSideMode,
   sampleSavedBlocks,
   setBlockType,
   stepMesocycleBlock,
   syncDayAcrossWeeks,
   syncWeekSlotsAcrossWeeks,
+  toggleBlockItemSideSplit,
   updateBlockItemSet,
   type Athlete,
   type Block,
@@ -446,6 +450,7 @@ export function ProgramBuilderWorkspace({
   onSaveBlockTemplate,
   onChangeTab,
   onChangeProgram,
+  onNotice,
   onEditWorkout,
 }: {
   program: Program;
@@ -468,6 +473,13 @@ export function ProgramBuilderWorkspace({
   onSaveBlockTemplate?: (saved: SavedBlock) => void;
   onChangeTab?: (nextTab: "week" | "progression") => void;
   onChangeProgram: (next: Program) => void;
+  onNotice?:
+    | ((
+        text: string,
+        tone?: "success" | "error",
+        action?: { label: string; onClick: () => void },
+      ) => void)
+    | undefined;
   onEditWorkout: (payload: {
     value: Workout | "new";
     index: number | null;
@@ -480,6 +492,10 @@ export function ProgramBuilderWorkspace({
   const [openAttrScopeKey, setOpenAttrScopeKey] = useState<string | null>(null);
   const [editingExercise, setEditingExercise] = useState<Exercise | null>(null);
   const [openFinalRirScopes, setOpenFinalRirScopes] = useState<Record<string, boolean>>({});
+  const [localUndoNotice, setLocalUndoNotice] = useState<{
+    text: string;
+    onUndo: () => void;
+  } | null>(null);
 
   const effectiveExercises = useMemo(() => {
     if (!localExercises.length) return exercises;
@@ -877,7 +893,12 @@ export function ProgramBuilderWorkspace({
   };
 
   const removeExerciseFromEntry = (entryIndex: number, blockIdx: number, itemIndex: number) => {
+    const prevDays = program.days.map((d) => ({ ...d, workout: cloneWorkout(d.workout) }));
     const targetDay = program.days[entryIndex]?.day;
+    const removedBlock = program.days[entryIndex]?.workout.blocks[blockIdx];
+    const removedName = removedBlock
+      ? (blockItems(removedBlock)[itemIndex]?.exercise ?? "exercise")
+      : "exercise";
     const nextDays = program.days
       .map((entry, idx) => {
         if (idx !== entryIndex) return entry;
@@ -900,6 +921,16 @@ export function ProgramBuilderWorkspace({
       })
       .filter((entry) => entry.workout.blocks.length > 0);
     commitDaysChange(nextDays, targetDay);
+    const message = `Removed ${removedName}.`;
+    const handleUndo = () => {
+      commitDaysChange(prevDays, targetDay);
+      setLocalUndoNotice(null);
+    };
+    if (onNotice) {
+      onNotice(message, "success", { label: "Undo", onClick: handleUndo });
+    } else {
+      setLocalUndoNotice({ text: message, onUndo: handleUndo });
+    }
   };
 
   const swapExerciseInEntry = (
@@ -1647,13 +1678,13 @@ export function ProgramBuilderWorkspace({
                 }}
               >
                 <div className="coach-prog-block-head">
-                  <div className="coach-prog-block-title-row">
+                  <div className="coach-prog-block-title-wrap">
                     <button
                       type="button"
                       draggable
                       aria-label={`Drag block ${block.title || block.exercise} ${ctx.labelSuffix}`}
                       data-testid={`${ctx.dragBlockPrefix}-${entry.index}-${bIdx}`}
-                      className="builder-drag-handle h-5 w-4 shrink-0"
+                      className="builder-drag-handle h-5 w-3.5 shrink-0"
                       onDragStart={(e) => {
                         e.stopPropagation();
                         handleStartDrag(
@@ -1686,49 +1717,21 @@ export function ProgramBuilderWorkspace({
                         }))
                       }
                     />
-                    {(() => {
-                      const flashKey = `${ctx.scopePrefix}-${entry.index}-${bIdx}-${block.id || bIdx}`;
-                      const isJustSaved = savedBlockFlashKey === flashKey;
-                      return (
-                        <button
-                          type="button"
-                          className={`coach-icon-btn coach-block-save-btn shrink-0 ${isJustSaved ? "saved" : ""}`}
-                          title={
-                            isJustSaved ? `Saved ${blockTitle}` : `Save ${blockTitle} to library`
-                          }
-                          aria-label={`Save block ${blockTitle} ${ctx.labelSuffix}`}
-                          data-testid={`${ctx.scopePrefix}-block-save-${entry.index}-${bIdx}`}
-                          onClick={() =>
-                            handleSaveBlockToLibrary(
-                              block,
-                              blockTitle,
-                              entry.workout.category || program.category,
-                              flashKey,
-                            )
-                          }
-                        >
-                          {isJustSaved ? <Check size={12} /> : <BookmarkPlus size={12} />}
-                        </button>
-                      );
-                    })()}
-                    <button
-                      type="button"
-                      className="coach-icon-btn shrink-0"
-                      title={`Remove ${blockTitle}`}
-                      aria-label={`Remove ${blockTitle} ${ctx.labelSuffix}`}
-                      onClick={() => removeBlockFromEntry(entry.index, bIdx)}
-                    >
-                      <Trash2 size={12} />
-                    </button>
                   </div>
 
-                  <div className="coach-prog-block-controls-row">
-                    <div className="coach-block-inline-control">
+                  <div className="coach-prog-block-controls-inline">
+                    <div
+                      className="coach-effort-select-wrap coach-block-type-select-wrap"
+                      title="Circuit: shared rounds and optional round interval. List: sequential exercises without rounds or block interval."
+                    >
+                      <span className="coach-effort-select-label" aria-hidden="true">
+                        {normalizeBlockType(block.blockType) === "list" ? "List" : "Circuit"}
+                      </span>
+                      <ChevronDown size={10} className="coach-effort-select-chevron" />
                       <select
                         aria-label={`Block ${bIdx + 1} type ${ctx.labelSuffix}`}
                         data-testid={`${ctx.scopePrefix}-block-type-${entry.index}-${bIdx}`}
-                        title="Circuit: shared rounds and optional round interval. List: sequential exercises without rounds or block interval."
-                        className="input h-6 px-1.5 py-0 text-[10px] font-medium w-auto"
+                        className="coach-effort-select-native"
                         value={normalizeBlockType(block.blockType)}
                         onChange={(e) => {
                           const nextType = normalizeBlockType(e.target.value);
@@ -1779,7 +1782,7 @@ export function ProgramBuilderWorkspace({
                                   )
                                 }
                               >
-                                <ChevronUp size={9} />
+                                <ChevronUp size={8} />
                               </button>
                               <button
                                 type="button"
@@ -1793,7 +1796,7 @@ export function ProgramBuilderWorkspace({
                                   )
                                 }
                               >
-                                <ChevronDown size={9} />
+                                <ChevronDown size={8} />
                               </button>
                             </div>
                           </div>
@@ -1813,47 +1816,47 @@ export function ProgramBuilderWorkspace({
                             }
                           />
                         </div>
+
+                        <button
+                          type="button"
+                          aria-pressed={timerEnabled}
+                          aria-label={`Toggle timer for block ${bIdx + 1} ${ctx.labelSuffix}`}
+                          data-testid={`${ctx.scopePrefix}-block-timer-toggle-${entry.index}-${bIdx}`}
+                          className={`coach-block-timer-toggle ${timerEnabled ? `is-${resolvedBlockTimer.mode}` : "is-off"}`}
+                          title={
+                            timerEnabled
+                              ? `Block timer: ${
+                                  resolvedBlockTimer.mode === "work_rest"
+                                    ? "Work/Rest"
+                                    : resolvedBlockTimer.mode === "interval"
+                                      ? "Interval"
+                                      : "Off (manual)"
+                                }. Click to disable.`
+                              : "Block timer disabled. Click to enable."
+                          }
+                          onClick={() =>
+                            updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
+                              ...b,
+                              timerEnabled: b.timerEnabled === false ? true : false,
+                            }))
+                          }
+                        >
+                          <Timer size={10} />
+                          <span data-testid={`${ctx.scopePrefix}-block-timer-mode-${entry.index}-${bIdx}`}>
+                            {!timerEnabled
+                              ? "Off"
+                              : resolvedBlockTimer.mode === "work_rest"
+                                ? "W/R"
+                                : resolvedBlockTimer.mode === "interval"
+                                  ? "Int"
+                                  : "Off"}
+                          </span>
+                        </button>
                       </>
                     )}
+                  </div>
 
-                    {!isListBlock(block) && (
-                      <button
-                        type="button"
-                        aria-pressed={timerEnabled}
-                        aria-label={`Toggle timer for block ${bIdx + 1} ${ctx.labelSuffix}`}
-                        data-testid={`${ctx.scopePrefix}-block-timer-toggle-${entry.index}-${bIdx}`}
-                        className={`coach-block-timer-toggle ${timerEnabled ? `is-${resolvedBlockTimer.mode}` : "is-off"}`}
-                        title={
-                          timerEnabled
-                            ? `Block timer: ${
-                                resolvedBlockTimer.mode === "work_rest"
-                                  ? "Work/Rest"
-                                  : resolvedBlockTimer.mode === "interval"
-                                    ? "Interval"
-                                    : "Off (manual)"
-                              }. Click to disable.`
-                            : "Block timer disabled. Click to enable."
-                        }
-                        onClick={() =>
-                          updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
-                            ...b,
-                            timerEnabled: b.timerEnabled === false ? true : false,
-                          }))
-                        }
-                      >
-                        <Timer size={10} />
-                        <span data-testid={`${ctx.scopePrefix}-block-timer-mode-${entry.index}-${bIdx}`}>
-                          {!timerEnabled
-                            ? "Timer: Off"
-                            : resolvedBlockTimer.mode === "work_rest"
-                              ? "Timer: W/R"
-                              : resolvedBlockTimer.mode === "interval"
-                                ? "Timer: Int"
-                                : "Timer: Off"}
-                        </span>
-                      </button>
-                    )}
-
+                  <div className="coach-prog-block-actions">
                     <span
                       className="coach-block-duration tabular-nums"
                       data-testid={`${ctx.scopePrefix}-block-duration-${entry.index}-${bIdx}`}
@@ -1862,6 +1865,40 @@ export function ProgramBuilderWorkspace({
                       <Clock size={10} />
                       {sessionClock(blockDurationSeconds)}
                     </span>
+                    {(() => {
+                      const flashKey = `${ctx.scopePrefix}-${entry.index}-${bIdx}-${block.id || bIdx}`;
+                      const isJustSaved = savedBlockFlashKey === flashKey;
+                      return (
+                        <button
+                          type="button"
+                          className={`coach-icon-btn coach-block-save-btn shrink-0 ${isJustSaved ? "saved" : ""}`}
+                          title={
+                            isJustSaved ? `Saved ${blockTitle}` : `Save ${blockTitle} to library`
+                          }
+                          aria-label={`Save block ${blockTitle} ${ctx.labelSuffix}`}
+                          data-testid={`${ctx.scopePrefix}-block-save-${entry.index}-${bIdx}`}
+                          onClick={() =>
+                            handleSaveBlockToLibrary(
+                              block,
+                              blockTitle,
+                              entry.workout.category || program.category,
+                              flashKey,
+                            )
+                          }
+                        >
+                          {isJustSaved ? <Check size={12} /> : <BookmarkPlus size={12} />}
+                        </button>
+                      );
+                    })()}
+                    <button
+                      type="button"
+                      className="coach-icon-btn shrink-0"
+                      title={`Remove ${blockTitle}`}
+                      aria-label={`Remove ${blockTitle} ${ctx.labelSuffix}`}
+                      onClick={() => removeBlockFromEntry(entry.index, bIdx)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
                   </div>
                 </div>
 
@@ -1988,6 +2025,41 @@ export function ProgramBuilderWorkspace({
                             <GripVertical size={11} />
                           </button>
                           <div className="coach-prog-ex-name">{item.exercise}</div>
+                          {isEligibleForBilateralSideToggle(item, savedEx) && (() => {
+                            const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
+                              isIntervalTracking:
+                                activeAttrs.includes("interval") ||
+                                activeAttrs.includes("time") ||
+                                activeAttrs.includes("restInterval"),
+                              isUnilateralFallback: Boolean(
+                                item.isUnilateral ?? savedEx?.isUnilateral,
+                              ),
+                            });
+                            const isSplitOn =
+                              activeSideMode === "per_side" ||
+                              activeSideMode === "alternating_split";
+                            return (
+                              <button
+                                type="button"
+                                aria-pressed={isSplitOn}
+                                aria-label={`Split L/R (2×) for ${item.exercise} ${ctx.labelSuffix}`}
+                                title={
+                                  isSplitOn
+                                    ? "Runs Left then Right (2×). Click to run once."
+                                    : "Click to run twice: 1× Left, 1× Right."
+                                }
+                                data-testid={`${ctx.scopePrefix}-ex-side-toggle-${entry.index}-${bIdx}-${itemIdx}`}
+                                className={`coach-side-toggle-btn ${isSplitOn ? "active" : ""}`}
+                                onClick={() =>
+                                  updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                    toggleBlockItemSideSplit(b, itemIdx, !isSplitOn),
+                                  )
+                                }
+                              >
+                                L/R
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             className="coach-icon-btn coach-prog-ex-edit"
@@ -2035,28 +2107,35 @@ export function ProgramBuilderWorkspace({
                         </div>
 
                         <div className="coach-prog-ex-controls-row">
-                          <select
-                            aria-label={`Effort level for ${item.exercise} ${ctx.labelSuffix}`}
-                            data-testid={`${ctx.scopePrefix}-ex-effort-${entry.index}-${bIdx}-${itemIdx}`}
-                            className="coach-effort-select"
-                            value={effortPreset}
-                            onChange={(e) =>
-                              updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
-                                applyEffortPresetToBlockItem(
-                                  b,
-                                  itemIdx,
-                                  e.target.value as EffortPresetKey,
-                                  effectiveExercises,
-                                ),
-                              )
-                            }
-                          >
-                            {EFFORT_PRESET_OPTIONS.map((opt) => (
-                              <option key={opt.key} value={opt.key}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="coach-effort-select-wrap">
+                            <span className="coach-effort-select-label" aria-hidden="true">
+                              {EFFORT_PRESET_OPTIONS.find((opt) => opt.key === effortPreset)
+                                ?.label ?? effortPreset}
+                            </span>
+                            <ChevronDown size={10} className="coach-effort-select-chevron" />
+                            <select
+                              aria-label={`Effort level for ${item.exercise} ${ctx.labelSuffix}`}
+                              data-testid={`${ctx.scopePrefix}-ex-effort-${entry.index}-${bIdx}-${itemIdx}`}
+                              className="coach-effort-select-native"
+                              value={effortPreset}
+                              onChange={(e) =>
+                                updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                  applyEffortPresetToBlockItem(
+                                    b,
+                                    itemIdx,
+                                    e.target.value as EffortPresetKey,
+                                    effectiveExercises,
+                                  ),
+                                )
+                              }
+                            >
+                              {EFFORT_PRESET_OPTIONS.map((opt) => (
+                                <option key={opt.key} value={opt.key}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                           <button
                             type="button"
                             aria-label={`Attributes for ${item.exercise} ${ctx.labelSuffix}`}
@@ -2106,6 +2185,35 @@ export function ProgramBuilderWorkspace({
                                 </button>
                               );
                             })}
+                            {isEligibleForBilateralSideToggle(item, savedEx) && (() => {
+                              const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
+                                isIntervalTracking:
+                                  activeAttrs.includes("interval") ||
+                                  activeAttrs.includes("time") ||
+                                  activeAttrs.includes("restInterval"),
+                                isUnilateralFallback: Boolean(
+                                  item.isUnilateral ?? savedEx?.isUnilateral,
+                                ),
+                              });
+                              const isSplitOn =
+                                activeSideMode === "per_side" ||
+                                activeSideMode === "alternating_split";
+                              return (
+                                <button
+                                  type="button"
+                                  aria-pressed={isSplitOn}
+                                  data-testid={`${ctx.scopePrefix}-ex-attr-side-toggle-${entry.index}-${bIdx}-${itemIdx}`}
+                                  className={`coach-attr-opt-btn ${isSplitOn ? "active" : ""}`}
+                                  onClick={() =>
+                                    updateBlockInEntry(entry.index, entry.day, bIdx, (b) =>
+                                      toggleBlockItemSideSplit(b, itemIdx, !isSplitOn),
+                                    )
+                                  }
+                                >
+                                  L/R (2×)
+                                </button>
+                              );
+                            })()}
                           </div>
                         )}
 
@@ -3704,6 +3812,34 @@ export function ProgramBuilderWorkspace({
           }}
           onResetCoachDefaults={onResetCoachDefaults}
         />
+      )}
+      {localUndoNotice && (
+        <div
+          role="status"
+          data-testid="program-builder-undo-toast"
+          className="fixed bottom-6 right-6 left-6 sm:left-auto sm:max-w-sm z-[60] border border-border bg-card rounded-md p-3 shadow-lg text-xs flex items-center gap-3"
+        >
+          <span className="flex-1 min-w-0">{localUndoNotice.text}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            onClick={localUndoNotice.onUndo}
+          >
+            Undo
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            aria-label="Dismiss undo notice"
+            onClick={() => setLocalUndoNotice(null)}
+          >
+            <X size={13} />
+          </Button>
+        </div>
       )}
     </div>
   );

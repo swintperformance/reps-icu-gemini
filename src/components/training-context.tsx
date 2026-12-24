@@ -4,6 +4,7 @@ import { useAuth } from "@/components/auth-context";
 import type { SessionTimerState } from "@/lib/session-timer";
 import {
   deleteCoachExerciseDefaultInSupabase,
+  deleteScheduledWorkoutsInSupabase,
   fetchScheduledWorkoutsFromSupabase,
   insertBodyweightLogInSupabase,
   insertMaxReviewInSupabase,
@@ -665,6 +666,27 @@ function useTrainingState() {
     }
   };
 
+  const removeScheduledSessions = async (
+    ids: string[],
+  ): Promise<{ removedCount: number; error: string | null }> => {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) return { removedCount: 0, error: null };
+    if (!userId) {
+      const idSet = new Set(uniqueIds);
+      setScheduled((prev) => prev.filter((w) => !idSet.has(w.id)));
+      return { removedCount: uniqueIds.length, error: null };
+    }
+    const { deletedIds, error } = await deleteScheduledWorkoutsInSupabase(uniqueIds);
+    if (error || deletedIds.length === 0) {
+      const msg = error ?? "No scheduled workouts were removed. Please try again.";
+      reportError("Remove assigned program", msg);
+      return { removedCount: 0, error: msg };
+    }
+    const deletedSet = new Set(deletedIds);
+    setScheduled((prev) => prev.filter((w) => !deletedSet.has(w.id)));
+    return { removedCount: deletedIds.length, error: null };
+  };
+
   return {
     loading,
     loadErrors,
@@ -700,6 +722,7 @@ function useTrainingState() {
     assign,
     assignWorkout,
     updateScheduled,
+    removeScheduledSessions,
     setPrograms: saveProgramsWithSync,
     saveProgramToLibrary,
     setWorkouts: saveWorkoutsWithSync,

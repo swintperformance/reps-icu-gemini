@@ -149,7 +149,7 @@ describe("Pass 5: RIR -> 1RM Approval Queue, Strict Block Timers, and Coach To-D
     assert.equal(wrSteps[0]!.timerMode, "work_rest");
     assert.equal(wrSteps[0]!.workSeconds, 40);
     assert.equal(wrSteps[0]!.restIntervalSec, 20);
-    assert.equal(wrSteps[0]!.baseSeconds, 60);
+    assert.equal(wrSteps[0]!.baseSeconds, 105);
     const t0 = 1_000_000;
     const restRec = buildStepRestRecord(wrSteps[0]!, startTimer(t0, 0), t0);
     assert.equal(restRec.actualRestSeconds, 20);
@@ -219,7 +219,7 @@ describe("Pass 5: RIR -> 1RM Approval Queue, Strict Block Timers, and Coach To-D
     };
     assert.equal(resolveBlockTimer(allIntervalBlock).mode, "interval");
     assert.equal(stepsFor(allIntervalBlock)[0]!.intervalKind, "exercise");
-    assert.equal(stepsFor(allIntervalBlock)[0]!.baseSeconds, 120);
+    assert.equal(stepsFor(allIntervalBlock)[0]!.baseSeconds, 210);
 
     // 5. timerEnabled: false disables header timer completely
     const disabledBlock: Block = { ...workRestBlock, timerEnabled: false };

@@ -176,4 +176,136 @@ describe('Pause menu during active workout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
     expect(onDiscardWorkout).toHaveBeenCalledTimes(1);
   });
+
+  it('renders single top-right row with Left/Right badge and inline Next button in list view and steps through sub-steps', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
+
+    const workout = {
+      ...assignProgram(samplePrograms[0]!, sampleAthletes[0]!, '2026-11-23')[0]!,
+      id: 'w-list-lr',
+      blocks: [
+        {
+          id: 'blk-list-lr',
+          blockType: 'list' as const,
+          exercise: 'Split Squat Hold',
+          percent: null,
+          effort: 'MP',
+          effortMode: 'MP' as const,
+          side_mode: 'alternating_split' as const,
+          per_side_work_sec: [20, 30] as [number, number],
+          sets: [
+            {
+              reps: 1,
+              weight: null,
+              weightSource: null,
+              done: false,
+              interval: 30,
+              workSeconds: 20,
+              workIntervalSec: 20,
+              restIntervalSec: 10,
+            },
+          ],
+        },
+      ],
+    };
+    const steps = sessionSteps(workout);
+    const queryClient = new QueryClient();
+    const onCompleteSteps = vi.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <TrainingProvider>
+            <SessionTimer
+              workout={workout}
+              steps={steps}
+              activeStep={steps[0]}
+              onCompleteSteps={onCompleteSteps}
+            />
+          </TrainingProvider>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    const rightControls = screen.getByTestId('timer-right-controls');
+    const sideBadge = screen.getByTestId('interval-side-badge');
+    const clockEl = screen.getByTestId('interval-clock');
+    const nextBtn = screen.getByRole('button', { name: 'Next step' });
+    // Badge, timer readout, and Next button all live inside the single non-wrapping right row
+    expect(rightControls).toContainElement(sideBadge);
+    expect(rightControls).toContainElement(clockEl);
+    expect(rightControls).toContainElement(nextBtn);
+    expect(sideBadge).toHaveTextContent('Right');
+    expect(clockEl).toHaveTextContent('00:20');
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Work');
+    expect(screen.getByTestId('active-segment-label')).toHaveTextContent('1/4');
+
+    // Next advances Right Work -> Right Rest (without completing step)
+    fireEvent.click(nextBtn);
+    expect(onCompleteSteps).not.toHaveBeenCalled();
+    expect(screen.getByTestId('interval-side-badge')).toHaveTextContent('Right');
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Rest');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:10');
+    expect(screen.getByTestId('active-segment-label')).toHaveTextContent('2/4');
+
+    // Next advances Right Rest -> Left Work (30s)
+    fireEvent.click(nextBtn);
+    expect(onCompleteSteps).not.toHaveBeenCalled();
+    expect(screen.getByTestId('interval-side-badge')).toHaveTextContent('Left');
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Work');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:30');
+    expect(screen.getByTestId('active-segment-label')).toHaveTextContent('3/4');
+  });
+
+  it('runs Priority 3 count-up stopwatch starting at 0:00 and resets on Next', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
+
+    const workout = {
+      ...assignProgram(samplePrograms[0]!, sampleAthletes[0]!, '2026-11-23')[0]!,
+      id: 'w-list-cu',
+      blocks: [
+        {
+          id: 'blk-cu',
+          blockType: 'list' as const,
+          exercise: 'Back Squat',
+          percent: 75,
+          effort: 'RE',
+          sets: [
+            { reps: 5, weight: 225, weightSource: 'manual' as const, done: false, interval: 0, workSeconds: 0 },
+            { reps: 5, weight: 225, weightSource: 'manual' as const, done: false, interval: 0, workSeconds: 0 },
+          ],
+        },
+      ],
+    };
+    const steps = sessionSteps(workout);
+    const queryClient = new QueryClient();
+    const onCompleteSteps = vi.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <TrainingProvider>
+            <SessionTimer
+              workout={workout}
+              steps={steps}
+              activeStep={steps[0]}
+              onCompleteSteps={onCompleteSteps}
+            />
+          </TrainingProvider>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Stopwatch');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('0:00');
+
+    act(() => {
+      vi.advanceTimersByTime(7_000);
+    });
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('0:07');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next step' }));
+    expect(onCompleteSteps).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('0:00');
+  });
 });

@@ -166,16 +166,29 @@ test("session-timer ignores block roundInterval and circuit labeling for list bl
   };
 
   const circuitBlock = makeBaseBlock({ blockType: "circuit", subExercises: [sub] });
+  const circuitBlockFallback = makeBaseBlock({
+    blockType: "circuit",
+    subExercises: [
+      {
+        ...sub,
+        sets: [{ reps: 8, weight: null, workSeconds: 0, interval: 0, restIntervalSec: 0, done: false }],
+      },
+    ],
+  });
   const listBlock = makeBaseBlock({ blockType: "list", subExercises: [sub] });
 
   assert.equal(isListBlock(circuitBlock), false);
   assert.equal(isListBlock(listBlock), true);
 
-  assert.equal(resolveBlockTimer(circuitBlock).mode, "interval");
-  assert.equal(resolveBlockTimer(circuitBlock).reason, "block_interval");
+  // Priority 1 (exercise-level work+rest) beats Priority 2 (block roundInterval) when all exercises define both
+  assert.equal(resolveBlockTimer(circuitBlock).mode, "work_rest");
+  assert.equal(resolveBlockTimer(circuitBlock).reason, "all_work_rest");
+  // Priority 2 (block roundInterval) applies on circuits when any exercise lacks full work+rest / interval
+  assert.equal(resolveBlockTimer(circuitBlockFallback).mode, "interval");
+  assert.equal(resolveBlockTimer(circuitBlockFallback).reason, "block_interval");
   assert.equal(resolveBlockTimer(listBlock).reason, "all_work_rest");
 
-  const circuitWorkout: Workout = { id: "w-c", name: "C", category: "Strength", blocks: [circuitBlock] };
+  const circuitWorkout: Workout = { id: "w-c", name: "C", category: "Strength", blocks: [circuitBlockFallback] };
   const listWorkout: Workout = { id: "w-l", name: "L", category: "Strength", blocks: [listBlock] };
   assert.match(sessionSteps(circuitWorkout)[0]?.label ?? "", /Round 1/);
   assert.match(sessionSteps(listWorkout)[0]?.label ?? "", /Set 1/);

@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
   Clock,
   Copy,
   Layers,
@@ -35,6 +36,7 @@ import {
   blockWorkItems,
   createCustomExerciseRecord,
   createSavedBlockTemplate,
+  isEligibleForBilateralSideToggle,
   isListBlock,
   isRestBlockItem,
   isSetRirManual,
@@ -49,7 +51,9 @@ import {
   resolveAutoProjectedRir,
   resolveFinalSetRir,
   resolveSetTestMode,
+  resolveSideMode,
   setBlockType,
+  toggleBlockItemSideSplit,
   updateBlockItemSet,
   type Block,
   type CoachExerciseAttributeToken,
@@ -146,7 +150,11 @@ export function BlockLibraryView({
   onDuplicateBlockTemplate: (source: SavedBlock) => SavedBlock;
   onDeleteBlockTemplate: (id: string) => void;
   onCreateExercise?: (input: string | CreateCustomExerciseInput) => Exercise;
-  onNotice?: (message: string) => void;
+  onNotice?: (
+    message: string,
+    tone?: "success" | "error",
+    action?: { label: string; onClick: () => void },
+  ) => void;
 }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -356,6 +364,7 @@ export function BlockLibraryView({
           coachExerciseDefaults={coachExerciseDefaults}
           onClose={onCloseEditor}
           onCreateExercise={onCreateExercise}
+          onNotice={onNotice}
           onSave={(saved) => {
             onSaveBlockTemplate(saved);
             onCloseEditor();
@@ -396,6 +405,7 @@ export function BlockEditorModal({
   onClose,
   onSave,
   onCreateExercise,
+  onNotice,
 }: {
   value: SavedBlock | "new";
   exercises: Exercise[];
@@ -403,6 +413,13 @@ export function BlockEditorModal({
   onClose: () => void;
   onSave: (saved: SavedBlock) => void;
   onCreateExercise?: ((input: string | CreateCustomExerciseInput) => Exercise) | undefined;
+  onNotice?:
+    | ((
+        message: string,
+        tone?: "success" | "error",
+        action?: { label: string; onClick: () => void },
+      ) => void)
+    | undefined;
 }) {
   const [localExercises, setLocalExercises] = useState<Exercise[]>([]);
   const effectiveExercises = useMemo(() => {
@@ -425,6 +442,10 @@ export function BlockEditorModal({
   const [openAttrIndex, setOpenAttrIndex] = useState<number | null>(null);
   const [openFinalRirMap, setOpenFinalRirMap] = useState<Record<number, boolean>>({});
   const [error, setError] = useState("");
+  const [localUndoNotice, setLocalUndoNotice] = useState<{
+    text: string;
+    onUndo: () => void;
+  } | null>(null);
 
   const handleCreateExerciseLocal = (input: string | CreateCustomExerciseInput): Exercise => {
     const created = onCreateExercise
@@ -706,6 +727,36 @@ export function BlockEditorModal({
                   <div key={item.id} className="coach-prog-ex-row">
                     <div className="coach-prog-ex-name-row">
                       <div className="coach-prog-ex-name">{item.exercise}</div>
+                      {isEligibleForBilateralSideToggle(item, savedEx) && (() => {
+                        const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
+                          isIntervalTracking:
+                            activeAttrs.includes("interval") ||
+                            activeAttrs.includes("time") ||
+                            activeAttrs.includes("restInterval"),
+                          isUnilateralFallback: Boolean(item.isUnilateral ?? savedEx?.isUnilateral),
+                        });
+                        const isSplitOn =
+                          activeSideMode === "per_side" || activeSideMode === "alternating_split";
+                        return (
+                          <button
+                            type="button"
+                            aria-pressed={isSplitOn}
+                            aria-label={`Split L/R (2×) for ${item.exercise}`}
+                            title={
+                              isSplitOn
+                                ? "Runs Left then Right (2×). Click to run once."
+                                : "Click to run twice: 1× Left, 1× Right."
+                            }
+                            data-testid={`block-editor-side-toggle-${itemIdx}`}
+                            className={`coach-side-toggle-btn ${isSplitOn ? "active" : ""}`}
+                            onClick={() =>
+                              setBlock((prev) => toggleBlockItemSideSplit(prev, itemIdx, !isSplitOn))
+                            }
+                          >
+                            L/R
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         className="coach-icon-btn"
@@ -733,34 +784,58 @@ export function BlockEditorModal({
                         className="coach-icon-btn"
                         disabled={items.length <= 1}
                         aria-label={`Remove ${item.exercise}`}
-                        onClick={() => setBlock((prev) => removeBlockItem(prev, itemIdx) ?? prev)}
+                        onClick={() => {
+                          if (items.length <= 1) return;
+                          const prevBlock = structuredClone(block);
+                          const removedName = item.exercise;
+                          const next = removeBlockItem(block, itemIdx);
+                          if (!next) return;
+                          setBlock(next);
+                          const message = `Removed ${removedName}.`;
+                          const handleUndo = () => {
+                            setBlock(prevBlock);
+                            setLocalUndoNotice(null);
+                          };
+                          if (onNotice) {
+                            onNotice(message, "success", { label: "Undo", onClick: handleUndo });
+                          } else {
+                            setLocalUndoNotice({ text: message, onUndo: handleUndo });
+                          }
+                        }}
                       >
                         <Trash2 size={11} />
                       </button>
                     </div>
 
                     <div className="coach-prog-ex-controls-row">
-                      <select
-                        aria-label={`Effort preset for ${item.exercise}`}
-                        className="coach-effort-select"
-                        value={effortPreset}
-                        onChange={(e) =>
-                          setBlock((prev) =>
-                            applyEffortPresetToBlockItem(
-                              prev,
-                              itemIdx,
-                              e.target.value as EffortPresetKey,
-                              effectiveExercises,
-                            ),
-                          )
-                        }
-                      >
-                        {EFFORT_PRESET_OPTIONS.map((opt) => (
-                          <option key={opt.key} value={opt.key}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="coach-effort-select-wrap">
+                        <span className="coach-effort-select-label" aria-hidden="true">
+                          {EFFORT_PRESET_OPTIONS.find((opt) => opt.key === effortPreset)?.label ??
+                            effortPreset}
+                        </span>
+                        <ChevronDown size={10} className="coach-effort-select-chevron" />
+                        <select
+                          aria-label={`Effort preset for ${item.exercise}`}
+                          className="coach-effort-select-native"
+                          value={effortPreset}
+                          onChange={(e) =>
+                            setBlock((prev) =>
+                              applyEffortPresetToBlockItem(
+                                prev,
+                                itemIdx,
+                                e.target.value as EffortPresetKey,
+                                effectiveExercises,
+                              ),
+                            )
+                          }
+                        >
+                          {EFFORT_PRESET_OPTIONS.map((opt) => (
+                            <option key={opt.key} value={opt.key}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <button
                         type="button"
                         aria-expanded={openAttrIndex === itemIdx}
@@ -799,6 +874,32 @@ export function BlockEditorModal({
                             </button>
                           );
                         })}
+                        {isEligibleForBilateralSideToggle(item, savedEx) && (() => {
+                          const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
+                            isIntervalTracking:
+                              activeAttrs.includes("interval") ||
+                              activeAttrs.includes("time") ||
+                              activeAttrs.includes("restInterval"),
+                            isUnilateralFallback: Boolean(item.isUnilateral ?? savedEx?.isUnilateral),
+                          });
+                          const isSplitOn =
+                            activeSideMode === "per_side" || activeSideMode === "alternating_split";
+                          return (
+                            <button
+                              type="button"
+                              aria-pressed={isSplitOn}
+                              data-testid={`block-editor-attr-side-toggle-${itemIdx}`}
+                              className={`coach-attr-opt-btn ${isSplitOn ? "active" : ""}`}
+                              onClick={() =>
+                                setBlock((prev) =>
+                                  toggleBlockItemSideSplit(prev, itemIdx, !isSplitOn),
+                                )
+                              }
+                            >
+                              L/R (2×)
+                            </button>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -1130,6 +1231,25 @@ export function BlockEditorModal({
             <p className="text-destructive text-xs font-medium" role="alert">
               {error}
             </p>
+          )}
+
+          {localUndoNotice && (
+            <div
+              role="status"
+              data-testid="block-editor-undo-toast"
+              className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/60 px-3 py-2 text-xs"
+            >
+              <span>{localUndoNotice.text}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={localUndoNotice.onUndo}
+              >
+                Undo
+              </Button>
+            </div>
           )}
 
           <div className="form-actions">

@@ -70,6 +70,7 @@ import { addOrInviteAthleteInSupabase } from "@/lib/supabase-data";
 import { AccountSettings } from "@/components/account-settings";
 import { useTraining } from "@/components/training-context";
 import { CalendarMesocycleZoom } from "@/components/mesocycle-zoom";
+import { RemoveAssignedProgramDialog } from "@/components/remove-program-dialog";
 import { SessionTimer } from "@/components/session-timer";
 import { SessionBlocks } from "@/components/session-blocks";
 import { PreWorkoutOverview } from "@/components/preworkout-overview";
@@ -87,6 +88,7 @@ import {
   estimateWorkoutSeconds,
   firstIncompleteStepIndex,
   formatProjectedDuration,
+  resetTimerPhase,
   resetWorkoutProgress,
   restoreSessionTimer,
   sessionSteps,
@@ -105,6 +107,7 @@ import {
   cloneWorkout,
   computeCoachTodoQueues,
   formatDaysLeftLabel,
+  groupAssignedProgramBatches,
   isRestBlock,
   isRestBlockItem,
   isTestSetModeActive,
@@ -113,6 +116,7 @@ import {
   setExerciseMax,
   normalizeBlockLength,
   normalizeExercise,
+  type AssignedProgramBatch,
   type Athlete,
   type AthleteProgrammingStatus,
   type AthleteProgrammingStatusKind,
@@ -151,7 +155,11 @@ export function TrainingApp({ page }: { page: Page }) {
   const t = useTraining();
   const [menu, setMenu] = useState(false);
   const [query, setQuery] = useState("");
-  const [notice, setNotice] = useState<{ text: string; tone: "success" | "error" } | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string;
+    tone: "success" | "error";
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
   const [athleteEditor, setAthleteEditor] = useState<Athlete | "new" | null>(null);
   const [builder, setBuilder] = useState<Workout | "new" | null>(null);
   const [programEditor, setProgramEditor] = useState<{
@@ -163,6 +171,10 @@ export function TrainingApp({ page }: { page: Page }) {
     null,
   );
   const [assigningWorkout, setAssigningWorkout] = useState<Workout | null>(null);
+  const [removingProgramBatch, setRemovingProgramBatch] = useState<AssignedProgramBatch | null>(
+    null,
+  );
+  const [removingProgramSubmitting, setRemovingProgramSubmitting] = useState(false);
   const [exerciseEditor, setExerciseEditor] = useState<Exercise | "new" | null>(null);
   const [blockEditor, setBlockEditor] = useState<SavedBlock | "new" | null>(null);
   const [session, setSession] = useState<Scheduled | null>(null);
@@ -194,8 +206,12 @@ export function TrainingApp({ page }: { page: Page }) {
   } as const;
   const todayReference = clientToday ? parseISO(clientToday) : parseISO("2026-11-25");
   const todayIso = format(todayReference, "yyyy-MM-dd");
-  const showNotice = (text: string, tone: "success" | "error" = "success") => {
-    setNotice({ text, tone });
+  const showNotice = (
+    text: string,
+    tone: "success" | "error" = "success",
+    action?: { label: string; onClick: () => void },
+  ) => {
+    setNotice(action ? { text, tone, action } : { text, tone });
   };
   useEffect(() => {
     const today = new Date();
@@ -204,7 +220,10 @@ export function TrainingApp({ page }: { page: Page }) {
   }, []);
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), notice.tone === "error" ? 7000 : 4000);
+    const timer = setTimeout(
+      () => setNotice(null),
+      notice.tone === "error" || notice.action ? 7000 : 4000,
+    );
     return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
@@ -1593,6 +1612,58 @@ export function TrainingApp({ page }: { page: Page }) {
                     )}
                   </div>
                 </div>
+                {!athleteView &&
+                  (() => {
+                    const batches = groupAssignedProgramBatches(
+                      t.scheduled,
+                      t.programs,
+                      athleteFilter === "all" ? undefined : athleteFilter,
+                    );
+                    if (batches.length === 0) return null;
+                    return (
+                      <div
+                        className="mb-3 flex flex-wrap items-center gap-2"
+                        data-testid="assigned-program-badges"
+                      >
+                        {batches.map((batch) => {
+                          const batchAthlete = t.athletes.find((a) => a.id === batch.athleteId);
+                          let dateLabel = batch.startDate;
+                          try {
+                            dateLabel = format(parseISO(batch.startDate), "MMM d, yyyy");
+                          } catch {
+                            dateLabel = batch.startDate;
+                          }
+                          return (
+                            <div
+                              key={batch.key}
+                              className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
+                              data-testid={`assigned-program-badge-${batch.programId}`}
+                            >
+                              <span className="font-semibold text-foreground">
+                                {batch.programName}
+                              </span>
+                              <span className="text-muted-foreground">
+                                {athleteFilter === "all" && batchAthlete
+                                  ? `${batchAthlete.name} · `
+                                  : ""}
+                                starts {dateLabel} · {batch.sessions.length} sessions
+                                {batch.completedCount > 0 ? ` (${batch.completedCount} done)` : ""}
+                              </span>
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1 rounded border border-destructive/40 px-1.5 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive/10 transition-colors"
+                                data-testid={`remove-program-btn-${batch.programId}`}
+                                onClick={() => setRemovingProgramBatch(batch)}
+                              >
+                                <Trash2 size={11} />
+                                Remove Program
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 {calendarView === "month" ? (
                   <>
                     {!t.loading &&
@@ -1703,6 +1774,9 @@ export function TrainingApp({ page }: { page: Page }) {
                         athlete={targetAthlete}
                         programs={t.programs}
                         onOpenSession={(w) => setSession(w)}
+                        {...(!athleteView
+                          ? { onRemoveProgram: (batch: AssignedProgramBatch) => setRemovingProgramBatch(batch) }
+                          : {})}
                       />
                     );
                   })()
@@ -1764,6 +1838,22 @@ export function TrainingApp({ page }: { page: Page }) {
             <Check size={16} className="text-success shrink-0" />
           )}
           <span className="flex-1 min-w-0">{notice.text}</span>
+          {notice.action && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs shrink-0"
+              data-testid="notice-action-btn"
+              onClick={() => {
+                const fn = notice.action?.onClick;
+                setNotice(null);
+                fn?.();
+              }}
+            >
+              {notice.action.label}
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon"
@@ -1893,6 +1983,42 @@ export function TrainingApp({ page }: { page: Page }) {
               }
               setAssigningWorkout(null);
               showNotice(`${w.name} assigned to ${a.name}. Library template kept reusable.`);
+            });
+          }}
+        />
+      )}
+      {!athleteView && (
+        <RemoveAssignedProgramDialog
+          batch={removingProgramBatch}
+          athleteName={
+            removingProgramBatch
+              ? t.athletes.find((a) => a.id === removingProgramBatch.athleteId)?.name
+              : undefined
+          }
+          submitting={removingProgramSubmitting}
+          onClose={() => {
+            if (!removingProgramSubmitting) setRemovingProgramBatch(null);
+          }}
+          onConfirm={(mode, idsToRemove, protectedCount) => {
+            if (!removingProgramBatch || idsToRemove.length === 0) return;
+            const programName = removingProgramBatch.programName;
+            setRemovingProgramSubmitting(true);
+            void t.removeScheduledSessions(idsToRemove).then((res) => {
+              setRemovingProgramSubmitting(false);
+              if (res.error) {
+                showNotice(res.error, "error");
+                return;
+              }
+              setRemovingProgramBatch(null);
+              if (mode === "incomplete_future" && protectedCount > 0) {
+                showNotice(
+                  `Removed ${res.removedCount} incomplete ${res.removedCount === 1 ? "workout" : "workouts"} from ${programName}. Kept ${protectedCount} completed ${protectedCount === 1 ? "log" : "logs"}.`,
+                );
+              } else {
+                showNotice(
+                  `Removed ${res.removedCount} ${res.removedCount === 1 ? "workout" : "workouts"} from ${programName}. Source template unchanged.`,
+                );
+              }
             });
           }}
         />
@@ -2423,7 +2549,13 @@ function WorkoutBuilder({
   value: Workout | "new";
   onClose: () => void;
   onSave: (w: Workout, destination?: WorkoutDestination) => void;
-  onNotice?: ((text: string) => void) | undefined;
+  onNotice?:
+    | ((
+        text: string,
+        tone?: "success" | "error",
+        action?: { label: string; onClick: () => void },
+      ) => void)
+    | undefined;
   inProgram?: boolean;
 }) {
   const t = useTraining();
@@ -2462,6 +2594,7 @@ function WorkoutBuilder({
           if (res.ok) onNotice?.("Reset to bank default attributes.");
           return res;
         }}
+        onNotice={onNotice}
       />
     </Modal>
   );
@@ -2545,7 +2678,11 @@ export function ProgramEditor({
   initialStage?: "setup" | "builder";
   onClose: () => void;
   onSave: (p: Program) => void;
-  onNotice?: (text: string) => void;
+  onNotice?: (
+    text: string,
+    tone?: "success" | "error",
+    action?: { label: string; onClick: () => void },
+  ) => void;
 }) {
   const t = useTraining();
   const [stage, setStage] = useState<"setup" | "builder">(() =>
@@ -2659,6 +2796,7 @@ export function ProgramEditor({
         onSaveBlockTemplate={t.saveBlockTemplate}
         onChangeTab={(next) => setTab(next === "week" ? "build" : "zoom")}
         onChangeProgram={setForm}
+        onNotice={onNotice}
         onEditWorkout={setEditingWorkout}
       />
 
@@ -3180,6 +3318,17 @@ function SessionDialog({
                 onChangeWorkout={(next) => {
                   syncCompletedOneRmUpdates(form, next);
                   setForm(next);
+                }}
+                onSetCheckOff={() => {
+                  const active = steps[activeStepIndex];
+                  if (active && (active.intervalKind === "none" || active.timerMode === "off")) {
+                    const now = Date.now();
+                    t.setTimers((prev) => {
+                      const current = prev[form.id];
+                      if (!current || current.endedAt !== null) return prev;
+                      return { ...prev, [form.id]: resetTimerPhase(current, now) };
+                    });
+                  }
                 }}
                 onToggleBlockTimer={(bIdx) => {
                   const next = structuredClone(form);

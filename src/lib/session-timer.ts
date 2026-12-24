@@ -19,7 +19,14 @@ import {
   type TrainingSet,
   type Workout,
 } from './training';
-export type TimerSegment = { label: string; phase: 'Work' | 'Rest'; seconds: number; sideLabel?: string };
+export type TimerSegment = {
+  label: string;
+  phase: 'Work' | 'Rest';
+  seconds: number;
+  sideLabel?: string;
+  exerciseId?: string;
+  exerciseName?: string;
+};
 export type IntervalKind = 'block' | 'exercise' | 'rest' | 'none';
 export type ResolvedBlockTimerMode = 'work_rest' | 'interval' | 'off';
 export type ResolvedBlockTimer = {
@@ -93,13 +100,7 @@ export function resolveBlockTimer(block: Block): ResolvedBlockTimer {
   if (workItems.length === 0) {
     return { mode: 'off', reason: 'empty' };
   }
-  if (!isListBlock(block) && block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0) {
-    return {
-      mode: 'interval',
-      intervalSec: Math.round(block.roundInterval),
-      reason: 'block_interval',
-    };
-  }
+  // Priority 1 (Exercise-level): ONLY IF every exercise in the block defines both work & rest (or a valid interval).
   const allWorkRest = workItems.every(
     item =>
       item.sets.length > 0 &&
@@ -143,6 +144,15 @@ export function resolveBlockTimer(block: Block): ResolvedBlockTimer {
       reason: 'all_interval',
     };
   }
+  // Priority 2 (Block-level): Fall back to the block's overall timer/interval if configured (circuit blocks only).
+  if (!isListBlock(block) && block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0) {
+    return {
+      mode: 'interval',
+      intervalSec: Math.round(block.roundInterval),
+      reason: 'block_interval',
+    };
+  }
+  // Priority 3 (Count-up fallback): Manual count-up stopwatch starting at 0:00.
   return { mode: 'off', reason: 'manual' };
 }
 
@@ -153,6 +163,38 @@ export function sessionClock(seconds: number): string {
   const secs = whole % 60;
   if (hours > 0) return `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+}
+export function formatCountUpClock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+export function getActiveSideSegment(
+  sideSegments: TimerSegment[] | undefined,
+  phaseElapsedSec: number,
+): { index: number; segment: TimerSegment; offsetSec: number; remainingSec: number } | null {
+  if (!sideSegments || sideSegments.length === 0) return null;
+  let offset = 0;
+  for (let i = 0; i < sideSegments.length; i++) {
+    const seg = sideSegments[i]!;
+    if (phaseElapsedSec < offset + seg.seconds) {
+      return {
+        index: i,
+        segment: seg,
+        offsetSec: offset,
+        remainingSec: Math.max(0, offset + seg.seconds - phaseElapsedSec),
+      };
+    }
+    offset += seg.seconds;
+  }
+  const lastIdx = sideSegments.length - 1;
+  return {
+    index: lastIdx,
+    segment: sideSegments[lastIdx]!,
+    offsetSec: Math.max(0, offset - sideSegments[lastIdx]!.seconds),
+    remainingSec: 0,
+  };
 }
 function stepDurationSeconds(step: Pick<SessionStep, 'intervalKind' | 'timerMode' | 'baseSeconds' | 'workSeconds' | 'workIncludedInBase'>): number {
   if (step.intervalKind === 'block' || step.intervalKind === 'rest' || step.timerMode === 'work_rest' || step.workIncludedInBase) {
@@ -183,13 +225,14 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
   const isList = isListBlock(block);
   const hasBlockInterval =
     !timerDisabled && !isList && block.roundInterval !== undefined && block.roundInterval !== null && block.roundInterval > 0;
+  const usesBlockInterval = resolved.reason === 'block_interval';
   const workItems = blockWorkItems(block);
   const workSubCount = (block.subExercises ?? []).filter(s => s.kind !== 'rest').length;
   const isCircuit = !isList && workSubCount > 0;
   const inBlockRest = timerDisabled ? 0 : blockInBlockRestSeconds(block);
   const displayName = blockDisplayName(block);
   block.sets.forEach((set, roundIndex) => {
-    const activeWorkSeconds = hasBlockInterval
+    const activeWorkSeconds = usesBlockInterval
       ? Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0)
       : isCircuit
         ? Math.max(0, ...workItems.map(item => Math.max(0, item.sets[roundIndex]?.workIntervalSec ?? item.sets[roundIndex]?.workSeconds ?? 0)))
@@ -199,7 +242,7 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
     let baseSeconds = 0;
     let restIntervalSec = 0;
 
-    if (resolved.mode === 'interval' && hasBlockInterval) {
+    if (usesBlockInterval) {
       intervalKind = 'block';
       baseSeconds = block.roundInterval ?? 0;
     } else if (resolved.mode === 'work_rest') {
@@ -216,7 +259,7 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
       intervalKind = 'exercise';
       baseSeconds = roundInterval + inBlockRest;
     } else if (!timerDisabled) {
-      // Partial exercise intervals or in-block rest: header block timer stays 'off' (manual),
+      // Partial exercise intervals or in-block rest: header block timer stays 'off' (manual count-up),
       // while explicit intervalSec/interval (never lone restIntervalSec) still informs duration estimation.
       const fallbackExInterval = isCircuit
         ? Math.max(0, ...workItems.map(item => Math.max(0, item.sets[roundIndex]?.intervalSec ?? item.sets[roundIndex]?.interval ?? 0)))
@@ -224,55 +267,55 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
       baseSeconds = fallbackExInterval + inBlockRest;
     }
 
-    // Side-splitting support (single step / completion state, sequential side segments)
+    // Strict per-exercise L/R expansion (never bleeds across neighboring exercises or untimed items)
     let sideSegments: TimerSegment[] | undefined;
-    if (!timerDisabled) {
+    let summedPriority1 = false;
+    if (!timerDisabled && resolved.mode !== 'off') {
       const roundSideSegs: TimerSegment[] = [];
-      let roundSideTotal = 0;
-      let roundSingleTotal = 0;
+      let roundTimedTotal = 0;
+      let extraSideDelta = 0;
       let hasAnySideSplit = false;
       for (const item of workItems) {
         const itemSet = item.sets[roundIndex];
         if (!itemSet) continue;
-        const explicitMode = itemSet.side_mode ?? item.side_mode;
-        if (explicitMode === 'per_side' || explicitMode === 'alternating_split') {
+        const itemSideMode = resolveSideMode(item, itemSet);
+        const isItemSplit =
+          itemSideMode === 'per_side' || itemSideMode === 'alternating_split';
+        const built = buildSetSideSegments(item, itemSet);
+        if (built.segments.length === 0) continue;
+
+        if (isItemSplit) {
           hasAnySideSplit = true;
-          const built = buildSetSideSegments(item, itemSet);
-          roundSideSegs.push(...built.segments);
-          roundSideTotal += built.totalSec;
-          if (hasBlockInterval) {
+          if (usesBlockInterval) {
             const singleBuilt = buildSetSideSegments(
               { ...item, side_mode: 'none' },
               { ...itemSet, side_mode: 'none' },
             );
-            roundSingleTotal += singleBuilt.totalSec;
-          }
-        } else if (isCircuit) {
-          const itemBuilt = buildSetSideSegments(item, itemSet);
-          if (itemBuilt.segments.length > 0) {
-            roundSideSegs.push(...itemBuilt.segments);
-            roundSideTotal += itemBuilt.totalSec;
-            if (hasBlockInterval) {
-              roundSingleTotal += itemBuilt.totalSec;
+            if (singleBuilt.segments.length > 0) {
+              extraSideDelta += Math.max(0, built.totalSec - singleBuilt.totalSec);
             }
           }
         }
+        roundSideSegs.push(...built.segments);
+        roundTimedTotal += built.totalSec;
       }
-      if (hasAnySideSplit && roundSideSegs.length > 0) {
-        sideSegments = roundSideSegs;
-        if (hasBlockInterval) {
-          const extraSideSeconds = Math.max(0, roundSideTotal - roundSingleTotal);
-          baseSeconds = (block.roundInterval ?? 0) + extraSideSeconds + inBlockRest;
-        } else {
-          baseSeconds = roundSideTotal + inBlockRest;
+      if (!usesBlockInterval && roundSideSegs.length > 0) {
+        baseSeconds = roundTimedTotal + inBlockRest;
+        summedPriority1 = true;
+        if (hasAnySideSplit) {
+          sideSegments = roundSideSegs;
         }
+      } else if (hasAnySideSplit && roundSideSegs.length > 0) {
+        sideSegments = roundSideSegs;
+        baseSeconds = (block.roundInterval ?? 0) + extraSideDelta;
       }
     }
 
     const workIncludedInBase =
+      summedPriority1 ||
       Boolean(sideSegments && sideSegments.length > 0) ||
       (resolved.mode === 'interval' &&
-        !hasBlockInterval &&
+        !usesBlockInterval &&
         !isCircuit &&
         workItems.length === 1 &&
         activeWorkSeconds > 0 &&
@@ -320,7 +363,10 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
   return steps;
 }
 export function buildSetSideSegments(
-  item: Pick<BlockItem, 'exercise' | 'side_mode' | 'side_labels' | 'per_side_work_sec' | 'isUnilateral' | 'effortMode' | 'attributes'>,
+  item: Pick<
+    BlockItem,
+    'exercise' | 'side_mode' | 'side_labels' | 'per_side_work_sec' | 'isUnilateral' | 'effortMode' | 'attributes'
+  > & { id?: string },
   set: TrainingSet,
   options?: { roundLabel?: string; isIntervalTracking?: boolean; isUnilateralFallback?: boolean },
 ): { sideMode: SideMode; segments: TimerSegment[]; totalWorkSec: number; totalRestSec: number; totalSec: number } {
@@ -333,7 +379,12 @@ export function buildSetSideSegments(
   });
   const perSideWork = set.per_side_work_sec ?? item.per_side_work_sec ?? null;
   const sideWorkList = resolveSideWorkSeconds(baseWork, sideMode, perSideWork);
+  const sideIntervalList = resolveSideWorkSeconds(interval > 0 ? interval : baseWork, sideMode, perSideWork);
   const labels = resolveSideLabels(item, set);
+  const meta = {
+    ...(item.id ? { exerciseId: item.id } : {}),
+    exerciseName: item.exercise,
+  };
   const segments: TimerSegment[] = [];
   let totalWorkSec = 0;
   let totalRestSec = 0;
@@ -342,24 +393,18 @@ export function buildSetSideSegments(
     const w = sideWorkList[0] ?? 0;
     const prefix = options?.roundLabel ? `${item.exercise} · ${options.roundLabel}` : item.exercise;
     if (w > 0 && rest > 0) {
-      segments.push({ label: prefix, phase: 'Work', seconds: w });
-      segments.push({ label: prefix, phase: 'Rest', seconds: rest });
+      // Work/rest mode (split OFF): Work [workSec] -> Rest [restSec]
+      segments.push({ label: prefix, phase: 'Work', seconds: w, ...meta });
+      segments.push({ label: prefix, phase: 'Rest', seconds: rest, ...meta });
       totalWorkSec = w;
       totalRestSec = rest;
     } else if (interval > 0) {
-      if (w > 0 && interval > w) {
-        segments.push({ label: prefix, phase: 'Work', seconds: w });
-        segments.push({ label: prefix, phase: 'Rest', seconds: interval - w });
-        totalWorkSec = w;
-        totalRestSec = interval - w;
-      } else {
-        const dur = Math.max(interval, w);
-        segments.push({ label: prefix, phase: w > 0 ? 'Work' : 'Rest', seconds: dur });
-        if (w > 0) totalWorkSec = dur;
-        else totalRestSec = dur;
-      }
+      // Interval-only mode (split OFF): 1 segment of [duration]
+      const dur = sideIntervalList[0] ?? interval;
+      segments.push({ label: prefix, phase: 'Work', seconds: dur, ...meta });
+      totalWorkSec = dur;
     } else if (w > 0) {
-      segments.push({ label: prefix, phase: 'Work', seconds: w });
+      segments.push({ label: prefix, phase: 'Work', seconds: w, ...meta });
       totalWorkSec = w;
     } else {
       return {
@@ -378,27 +423,21 @@ export function buildSetSideSegments(
     const w = sideWorkList[i] ?? baseWork;
     const segLabel = `${item.exercise} — ${sideLabel}`;
     if (w > 0 && rest > 0) {
-      segments.push({ label: segLabel, phase: 'Work', seconds: w, sideLabel });
-      segments.push({ label: segLabel, phase: 'Rest', seconds: rest, sideLabel });
+      // Work/rest mode (split ON): Side0 Work -> Rest -> Side1 Work -> Rest
+      segments.push({ label: segLabel, phase: 'Work', seconds: w, sideLabel, ...meta });
+      segments.push({ label: segLabel, phase: 'Rest', seconds: rest, sideLabel, ...meta });
       totalWorkSec += w;
       totalRestSec += rest;
     } else if (interval > 0) {
-      if (w > 0 && interval > w) {
-        segments.push({ label: segLabel, phase: 'Work', seconds: w, sideLabel });
-        segments.push({ label: segLabel, phase: 'Rest', seconds: interval - w, sideLabel });
-        totalWorkSec += w;
-        totalRestSec += interval - w;
-      } else {
-        const dur = Math.max(interval, w);
-        segments.push({ label: segLabel, phase: w > 0 ? 'Work' : 'Rest', seconds: dur, sideLabel });
-        if (w > 0) totalWorkSec += dur;
-        else totalRestSec += dur;
-      }
+      // Interval-only mode (split ON): 2 segments (Side0 [dur], Side1 [dur])
+      const dur = sideIntervalList[i] ?? interval;
+      segments.push({ label: segLabel, phase: 'Work', seconds: dur, sideLabel, ...meta });
+      totalWorkSec += dur;
     } else if (w > 0) {
-      segments.push({ label: segLabel, phase: 'Work', seconds: w, sideLabel });
+      segments.push({ label: segLabel, phase: 'Work', seconds: w, sideLabel, ...meta });
       totalWorkSec += w;
     } else {
-      segments.push({ label: segLabel, phase: 'Work', seconds: DEFAULT_UNTIMED_SET_SECONDS, sideLabel });
+      segments.push({ label: segLabel, phase: 'Work', seconds: DEFAULT_UNTIMED_SET_SECONDS, sideLabel, ...meta });
       totalWorkSec += DEFAULT_UNTIMED_SET_SECONDS;
     }
   }
@@ -637,6 +676,16 @@ export function buildStepRestRecord(step: SessionStep, state: SessionTimerState,
 export function nextTimerSegment(state: SessionTimerState, now: number): SessionTimerState {
   return { ...state, cursor: state.cursor + 1, phaseStartedAt: now, phasePausedMs: 0, addedSeconds: 0, pausedAt: state.pausedAt === null ? null : now };
 }
+export function resetTimerPhase(state: SessionTimerState, now: number): SessionTimerState {
+  if (state.endedAt !== null) return state;
+  return {
+    ...state,
+    phaseStartedAt: now,
+    phasePausedMs: 0,
+    addedSeconds: 0,
+    pausedAt: state.pausedAt === null ? null : now,
+  };
+}
 export function advanceSessionStep(state: SessionTimerState, steps: SessionStep[], now: number): { state: SessionTimerState; completedStep: StepRestRecord | null } {
   if (state.endedAt !== null) return { state, completedStep: null };
   const step = steps[state.cursor];
@@ -651,6 +700,35 @@ export function advanceSessionStep(state: SessionTimerState, steps: SessionStep[
     pausedAt: null,
   };
   return { state: nextState, completedStep };
+}
+export function advanceSideSubStepOrStep(
+  state: SessionTimerState,
+  steps: SessionStep[],
+  now: number,
+): { state: SessionTimerState; completedStep: StepRestRecord | null; advancedSubStep: boolean } {
+  if (state.endedAt !== null) return { state, completedStep: null, advancedSubStep: false };
+  const step = steps[state.cursor];
+  if (!step) return { state, completedStep: null, advancedSubStep: false };
+  const sideSegments = step.sideSegments;
+  if (
+    sideSegments &&
+    sideSegments.length > 1 &&
+    step.intervalKind !== 'none' &&
+    step.timerMode !== 'off'
+  ) {
+    const active = getActiveSideSegment(sideSegments, timerElapsed(state, now).phase);
+    if (active && active.index < sideSegments.length - 1) {
+      const nextOffsetMs = (active.offsetSec + active.segment.seconds) * 1000;
+      const nextState: SessionTimerState = {
+        ...state,
+        phaseStartedAt: now - nextOffsetMs - state.phasePausedMs,
+        pausedAt: null,
+      };
+      return { state: nextState, completedStep: null, advancedSubStep: true };
+    }
+  }
+  const res = advanceSessionStep(state, steps, now);
+  return { ...res, advancedSubStep: false };
 }
 export function tickTimer(state: SessionTimerState, segments: TimerSegment[], now: number): SessionTimerState {
   if (state.pausedAt !== null || state.endedAt !== null) return state;

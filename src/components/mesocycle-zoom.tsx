@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Clock3, Pencil } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Clock3, Pencil, Trash2 } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import {
   blockDisplayName,
   compareProgramMesocycleDays,
   compareScheduledMesocycleDays,
+  groupAssignedProgramBatches,
   normalizeBlockLength,
   stepMesocycleBlock,
+  type AssignedProgramBatch,
   type Athlete,
   type BlockLength,
   type Program,
@@ -156,15 +158,24 @@ export function CalendarMesocycleZoom({
   athlete,
   programs,
   onOpenSession,
+  onRemoveProgram,
 }: {
   sessions: Scheduled[];
   athlete: Athlete | undefined;
   programs: Program[];
   onOpenSession: (session: Scheduled) => void;
+  onRemoveProgram?: (batch: AssignedProgramBatch) => void;
 }) {
+  const assignedBatches = groupAssignedProgramBatches(sessions, programs, athlete?.id);
   const groups = Array.from(
     sessions.reduce((map, session) => {
-      const key = `${session.programId ?? 'custom'}::${session.programStartDate ?? 'scheduled'}`;
+      const key = session.assignmentId
+        ? `assignment::${session.assignmentId}`
+        : session.programId && session.programStartDate
+          ? `${session.programId}::${session.athleteId}::${session.programStartDate}`
+          : session.programId
+            ? `${session.programId}::${session.athleteId}`
+            : `custom::${session.programStartDate ?? 'scheduled'}`;
       const list = map.get(key) ?? [];
       list.push(session);
       map.set(key, list);
@@ -172,13 +183,16 @@ export function CalendarMesocycleZoom({
     }, new Map<string, Scheduled[]>()),
   ).map(([key, list]) => {
     const first = list[0];
+    const matchedBatch = assignedBatches.find((b) => b.key === key) ?? null;
     const matchedProgram = programs.find(p => p.id === first?.programId);
     const blockLength: BlockLength = normalizeBlockLength(first?.blockLength ?? matchedProgram?.blockLength);
+    const displayDate = matchedBatch?.startDate ?? first?.programStartDate;
     return {
       key,
-      label: `${first?.programName ?? matchedProgram?.name ?? 'Assigned block'}${first?.programStartDate ? ` · starts ${format(parseISO(first.programStartDate), 'MMM d, yyyy')}` : ''}`,
+      label: `${matchedBatch?.programName ?? first?.programName ?? matchedProgram?.name ?? 'Assigned block'}${displayDate ? ` · starts ${format(parseISO(displayDate), 'MMM d, yyyy')}` : ''}`,
       blockLength,
       sessions: list,
+      batch: matchedBatch,
     };
   });
 
@@ -235,6 +249,19 @@ export function CalendarMesocycleZoom({
             Next {window.blockLength}w
             <ChevronRight size={14} />
           </Button>
+          {onRemoveProgram && activeGroup.batch && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="text-destructive border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+              data-testid="mesocycle-remove-program-btn"
+              onClick={() => onRemoveProgram(activeGroup.batch!)}
+            >
+              <Trash2 size={13} />
+              Remove Program
+            </Button>
+          )}
         </div>
       </div>
       <BoundaryBar

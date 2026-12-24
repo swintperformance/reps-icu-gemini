@@ -167,8 +167,8 @@ describe('Effort presets & dynamic exercise attributes', () => {
   });
 });
 
-describe('Timer precedence: block interval over exercise interval', () => {
-  it('uses block roundInterval when both block interval and exercise interval are set without double counting', () => {
+describe('Timer precedence: 3-tier (exercise-level > block-level > count-up)', () => {
+  it('uses exercise interval when every exercise defines it (without double counting), and falls back to block roundInterval otherwise', () => {
     const blockWithBoth = makeSampleBlock({
       roundInterval: 240,
       sets: [
@@ -180,27 +180,30 @@ describe('Timer precedence: block interval over exercise interval', () => {
     const workout: Workout = { id: 'w-prec', name: 'Day 1', category: 'Strength', blocks: [blockWithBoth] };
     const steps = sessionSteps(workout);
     assert.equal(steps.length, 3);
-    assert.equal(steps[0]?.intervalKind, 'block');
-    assert.equal(steps[0]?.baseSeconds, 240);
-    // 3 * 240 = 720s (does NOT add 3 * 90)
-    assert.equal(estimateBlockSeconds(blockWithBoth), 720);
+    assert.equal(steps[0]?.intervalKind, 'exercise');
+    assert.equal(steps[0]?.baseSeconds, 90);
+    // 3 * 90 = 270s (does NOT add 3 * 240)
+    assert.equal(estimateBlockSeconds(blockWithBoth), 270);
 
-    // Clearing block roundInterval automatically falls back to exercise interval (90s)
-    const blockCleared: Block = { ...blockWithBoth, roundInterval: null };
-    const fallbackSteps = sessionSteps({ ...workout, blocks: [blockCleared] });
-    assert.equal(fallbackSteps[0]?.intervalKind, 'exercise');
-    assert.equal(fallbackSteps[0]?.baseSeconds, 90);
-    assert.equal(estimateBlockSeconds(blockCleared), 270);
+    // Clearing exercise interval falls back to Priority 2 block roundInterval (240s)
+    const blockExCleared: Block = {
+      ...blockWithBoth,
+      sets: blockWithBoth.sets.map((s) => ({ ...s, interval: 0 })),
+    };
+    const fallbackSteps = sessionSteps({ ...workout, blocks: [blockExCleared] });
+    assert.equal(fallbackSteps[0]?.intervalKind, 'block');
+    assert.equal(fallbackSteps[0]?.baseSeconds, 240);
+    assert.equal(estimateBlockSeconds(blockExCleared), 720);
   });
 
-  it('uses exercise interval in multi-exercise blocks only when block roundInterval is unset', () => {
-    const circuitNoBlockTimer: Block = {
+  it('uses exercise interval in multi-exercise blocks when every exercise defines it, and falls back to block roundInterval when partial', () => {
+    const circuitAllIntervals: Block = {
       id: 'blk-circ',
       title: 'CIRCUIT',
       exercise: 'Pull-Up',
       percent: null,
       effort: 'RE',
-      roundInterval: null,
+      roundInterval: 180,
       sets: [
         { reps: 8, weight: null, weightSource: null, done: false, interval: 75, workSeconds: 0 },
         { reps: 8, weight: null, weightSource: null, done: false, interval: 75, workSeconds: 0 },
@@ -218,10 +221,23 @@ describe('Timer precedence: block interval over exercise interval', () => {
         },
       ],
     };
-    assert.equal(estimateBlockSeconds(circuitNoBlockTimer), 150);
+    // Priority 1 wins (sum (75s + 45s) per round * 2 rounds = 240s)
+    assert.equal(estimateBlockSeconds(circuitAllIntervals), 240);
 
-    const withBlockTimer: Block = { ...circuitNoBlockTimer, roundInterval: 180 };
-    assert.equal(estimateBlockSeconds(withBlockTimer), 360);
+    // Removing interval from sub-exercise falls back to Priority 2 (block roundInterval: 180 * 2 = 360s)
+    const circuitPartial: Block = {
+      ...circuitAllIntervals,
+      subExercises: [
+        {
+          ...circuitAllIntervals.subExercises![0]!,
+          sets: [
+            { reps: 10, weight: null, weightSource: null, done: false, interval: 0, workSeconds: 0 },
+            { reps: 10, weight: null, weightSource: null, done: false, interval: 0, workSeconds: 0 },
+          ],
+        },
+      ],
+    };
+    assert.equal(estimateBlockSeconds(circuitPartial), 360);
   });
 
   it('preserves attributes and roundInterval across createSavedBlockTemplate and instantiateSavedBlock', () => {

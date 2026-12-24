@@ -592,9 +592,9 @@ export async function insertScheduledWorkoutsInSupabase(
       planned_mech_stress: Number(planned.S_mech.toFixed(2)),
       planned_met_stress: Number(planned.S_met.toFixed(2)),
       planned_neuro_stress: Number(planned.S_neuro.toFixed(2)),
-      completed_mech_stress: null,
-      completed_met_stress: null,
-      completed_neuro_stress: null,
+      completed_mech_stress: 0,
+      completed_met_stress: 0,
+      completed_neuro_stress: 0,
       elapsed_seconds: 0,
       paused_seconds: 0,
       completed_at: null,
@@ -681,6 +681,39 @@ export async function updateScheduledWorkoutInSupabase(
     .eq("id", workout.id);
 
   return { error: error ? detailedSupabaseError("save your workout progress", error) : null };
+}
+
+export async function deleteScheduledWorkoutsInSupabase(
+  ids: string[],
+): Promise<{ deletedIds: string[]; error: string | null }> {
+  const uniqueIds = Array.from(new Set(ids.filter((id) => Boolean(id))));
+  const uuidIds = uniqueIds.filter((id) => isUuid(id));
+  if (uuidIds.length === 0) {
+    return { deletedIds: uniqueIds, error: null };
+  }
+
+  const { data, error } = await restTable("scheduled_workouts")
+    .delete()
+    .in("id", uuidIds)
+    .select("id");
+
+  if (error) {
+    return {
+      deletedIds: [],
+      error: detailedSupabaseError("remove assigned program workouts", error),
+    };
+  }
+
+  const deletedUuids = ((data ?? []) as Array<{ id: string }>).map((row) => row.id);
+  if (deletedUuids.length === 0) {
+    return {
+      deletedIds: [],
+      error: "No scheduled workouts were deleted. Check your permissions and try again.",
+    };
+  }
+
+  const nonUuidIds = uniqueIds.filter((id) => !isUuid(id));
+  return { deletedIds: [...deletedUuids, ...nonUuidIds], error: null };
 }
 
 function callRpc(name: string, args?: Record<string, unknown>) {

@@ -2,6 +2,9 @@ import { addDays, differenceInCalendarDays, differenceInYears, format, parseISO,
 import {
   STOCK_EXERCISES,
   effortLabelToMode,
+  exerciseRequiresWeight,
+  resolveEffectiveDefaultAttributes,
+  type CoachExerciseAttributeToken,
   type DefaultEffortLabel,
   type Exercise,
   type ExerciseCategory,
@@ -248,6 +251,7 @@ export type Scheduled = Workout & {
   programId?: string;
   programName?: string;
   programStartDate?: string;
+  assignmentId?: string;
   blockLength?: BlockLength;
   dayOffset?: number;
   programWeeks?: number;
@@ -911,6 +915,47 @@ export function resolveSideWorkSeconds(
       : fallback;
   return [s0, s1];
 }
+const CENTERED_EXERCISE_NAME_RE =
+  /\b(cat[- ]?cow|cat[- ]?camel|cobra|child'?s?\s*pose|downward\s*dog|superman)\b/i;
+export function isCenteredExerciseName(exerciseName: string): boolean {
+  return CENTERED_EXERCISE_NAME_RE.test(exerciseName.trim());
+}
+export function isEligibleForBilateralSideToggle(
+  item: Pick<BlockItem, "exercise" | "isUnilateral" | "side_mode">,
+  savedExercise?: { isUnilateral?: boolean } | null,
+): boolean {
+  if (isCenteredExerciseName(item.exercise)) return false;
+  return Boolean(item.isUnilateral ?? savedExercise?.isUnilateral ?? false);
+}
+export function toggleBlockItemSideSplit(
+  block: Block,
+  itemIndex: number,
+  enabled: boolean,
+): Block {
+  if (isRestBlock(block)) return block;
+  const target = blockItems(block)[itemIndex];
+  if (!target || isRestBlockItem(target)) return block;
+  const next = structuredClone(block);
+  const apply = (obj: Pick<Block, "side_mode" | "side_labels" | "per_side_work_sec">) => {
+    if (enabled) {
+      obj.side_mode = "per_side";
+      obj.side_labels =
+        obj.side_labels && obj.side_labels[0]?.trim() && obj.side_labels[1]?.trim()
+          ? [obj.side_labels[0].trim(), obj.side_labels[1].trim()]
+          : ["L", "R"];
+      delete obj.per_side_work_sec;
+    } else {
+      obj.side_mode = "none";
+      delete obj.per_side_work_sec;
+    }
+  };
+  if (target.isPrimary) {
+    apply(next);
+  } else if (target.subIndex !== null && next.subExercises?.[target.subIndex]) {
+    apply(next.subExercises[target.subIndex]!);
+  }
+  return next;
+}
 export function blockWorkItems(block: Block): BlockItem[] {
   return blockItems(block).filter((item) => !isRestBlockItem(item));
 }
@@ -990,6 +1035,7 @@ export function reorderBlockExercises(
     ...(item.implementCount !== undefined ? { implementCount: item.implementCount } : {}),
     ...(item.plyoRating !== undefined ? { plyoRating: item.plyoRating } : {}),
     ...(item.attributes !== undefined ? { attributes: [...item.attributes] } : {}),
+    ...copySideFields(item),
   }));
 
   const next: Block = {
@@ -1016,6 +1062,7 @@ export function reorderBlockExercises(
       : {}),
     ...(primaryItem.plyoRating !== undefined ? { plyoRating: primaryItem.plyoRating } : {}),
     ...(primaryItem.attributes !== undefined ? { attributes: [...primaryItem.attributes] } : {}),
+    ...copySideFields(primaryItem),
     ...(remainingSubs.length > 0 ? { subExercises: remainingSubs } : {}),
   };
   return next;
@@ -1035,6 +1082,24 @@ export function moveWorkoutBlock(
   next.splice(insertAt, 0, moved);
   return next;
 }
+function copySideFields(
+  source: Pick<BlockItem, "side_mode" | "side_labels" | "per_side_work_sec">,
+) {
+  return {
+    ...(source.side_mode !== undefined ? { side_mode: source.side_mode } : {}),
+    ...(source.side_labels !== undefined
+      ? { side_labels: [source.side_labels[0], source.side_labels[1]] as SideLabels }
+      : {}),
+    ...(source.per_side_work_sec !== undefined
+      ? {
+          per_side_work_sec: [
+            source.per_side_work_sec[0],
+            source.per_side_work_sec[1],
+          ] as PerSideWorkSec,
+        }
+      : {}),
+  };
+}
 function blockItemToSubExercise(item: BlockItem, fallbackId: string): SubExercise {
   return {
     id: item.isPrimary ? fallbackId : item.id,
@@ -1053,6 +1118,7 @@ function blockItemToSubExercise(item: BlockItem, fallbackId: string): SubExercis
     ...(item.implementCount !== undefined ? { implementCount: item.implementCount } : {}),
     ...(item.plyoRating !== undefined ? { plyoRating: item.plyoRating } : {}),
     ...(item.attributes !== undefined ? { attributes: [...item.attributes] } : {}),
+    ...copySideFields(item),
   };
 }
 function rebuildBlockFromItems(template: Block, items: BlockItem[]): Block | null {
@@ -1098,6 +1164,7 @@ function rebuildBlockFromItems(template: Block, items: BlockItem[]): Block | nul
     ...(primary.implementCount !== undefined ? { implementCount: primary.implementCount } : {}),
     ...(primary.plyoRating !== undefined ? { plyoRating: primary.plyoRating } : {}),
     ...(primary.attributes !== undefined ? { attributes: [...primary.attributes] } : {}),
+    ...copySideFields(primary),
     ...(subs.length > 0 ? { subExercises: subs } : {}),
   };
   return next;
@@ -1162,6 +1229,7 @@ export function createStandaloneBlockFromItem(
     ...(item.implementCount !== undefined ? { implementCount: item.implementCount } : {}),
     ...(item.plyoRating !== undefined ? { plyoRating: item.plyoRating } : {}),
     ...(item.attributes !== undefined ? { attributes: [...item.attributes] } : {}),
+    ...copySideFields(item),
   };
 }
 export type MoveExerciseTarget =
@@ -1747,6 +1815,13 @@ export function savePersistedSavedBlocks(
   }
 }
 export type ExerciseInputMode = "weight-reps" | "time" | "reps";
+export type AthleteInputMode = "weight-reps" | "time" | "interval" | "reps";
+export type AthleteDisplayColumns = {
+  inputMode: AthleteInputMode;
+  showWeightColumn: boolean;
+  primaryLabel: "Time" | "Interval" | "Reps";
+  primaryUnit: "s" | "";
+};
 export function exerciseInputMode(item: {
   exercise: string;
   effort: string;
@@ -1765,6 +1840,151 @@ export function exerciseInputMode(item: {
     return "reps";
   }
   return "weight-reps";
+}
+export function resolveAthleteDisplayColumns(
+  item: BlockItem,
+  savedExercise?: Exercise | null,
+  coachOverride?: CoachExerciseAttributeToken[] | null,
+): AthleteDisplayColumns {
+  const hasExplicitItemAttrs = Boolean(item.attributes && item.attributes.length > 0);
+  const isMpExercise =
+    item.effortMode === "MP" ||
+    savedExercise?.defaultEffort === "Movement Prep (MP)";
+  const hasOverrideOrBankAttrs = Boolean(
+    !hasExplicitItemAttrs &&
+      savedExercise &&
+      ((coachOverride && coachOverride.length > 0) ||
+        (savedExercise.defaultAttributes && savedExercise.defaultAttributes.length > 0) ||
+        isMpExercise),
+  );
+  const hasIntervalOnlySets =
+    item.sets.length > 0 &&
+    item.sets.every((s) => (s.intervalSec ?? s.interval ?? 0) > 0 && !(s.workSeconds > 0));
+  const hasAnyWeightValue =
+    item.percent !== null ||
+    item.sets.some((s) => (s.weight !== null && s.weight !== undefined) || s.externalUnit !== undefined);
+
+  if (hasExplicitItemAttrs) {
+    const attrs = item.attributes!;
+    const hasWeightOrPct = attrs.includes("weight") || attrs.includes("percent");
+    const hasReps = attrs.includes("reps");
+    const hasTime = attrs.includes("time");
+    const hasInterval = attrs.includes("interval");
+    if (!hasReps && hasInterval && !hasTime) {
+      return {
+        inputMode: "interval",
+        showWeightColumn: hasWeightOrPct,
+        primaryLabel: "Interval",
+        primaryUnit: "s",
+      };
+    }
+    if (!hasReps && hasTime) {
+      return {
+        inputMode: "time",
+        showWeightColumn: hasWeightOrPct,
+        primaryLabel: "Time",
+        primaryUnit: "s",
+      };
+    }
+    if (hasWeightOrPct) {
+      return {
+        inputMode: "weight-reps",
+        showWeightColumn: true,
+        primaryLabel: "Reps",
+        primaryUnit: "",
+      };
+    }
+    return {
+      inputMode: "reps",
+      showWeightColumn: false,
+      primaryLabel: "Reps",
+      primaryUnit: "",
+    };
+  }
+
+  if (hasOverrideOrBankAttrs && savedExercise) {
+    const defAttrs = resolveEffectiveDefaultAttributes(savedExercise, coachOverride);
+    const hasWeightOrPct = defAttrs.includes("weight") || defAttrs.includes("pct_1rm");
+    const hasReps = defAttrs.includes("reps");
+    const hasTime = defAttrs.includes("distance_or_time");
+    const hasInterval = defAttrs.includes("interval");
+    if (!hasReps && !hasWeightOrPct && hasInterval && (!hasTime || hasIntervalOnlySets)) {
+      return {
+        inputMode: "interval",
+        showWeightColumn: false,
+        primaryLabel: "Interval",
+        primaryUnit: "s",
+      };
+    }
+    if (!hasReps && !hasWeightOrPct && hasTime) {
+      return hasIntervalOnlySets
+        ? {
+            inputMode: "interval",
+            showWeightColumn: false,
+            primaryLabel: "Interval",
+            primaryUnit: "s",
+          }
+        : {
+            inputMode: "time",
+            showWeightColumn: false,
+            primaryLabel: "Time",
+            primaryUnit: "s",
+          };
+    }
+    if (hasWeightOrPct) {
+      return {
+        inputMode: "weight-reps",
+        showWeightColumn: true,
+        primaryLabel: "Reps",
+        primaryUnit: "",
+      };
+    }
+    return {
+      inputMode: "reps",
+      showWeightColumn: false,
+      primaryLabel: "Reps",
+      primaryUnit: "",
+    };
+  }
+
+  const fallbackMode = exerciseInputMode(item);
+  if (
+    hasIntervalOnlySets &&
+    !hasAnyWeightValue &&
+    (fallbackMode === "time" || item.effortMode === "MP" || !exerciseRequiresWeight(item, savedExercise))
+  ) {
+    return {
+      inputMode: "interval",
+      showWeightColumn: false,
+      primaryLabel: "Interval",
+      primaryUnit: "s",
+    };
+  }
+
+  if (fallbackMode === "time") {
+    return {
+      inputMode: "time",
+      showWeightColumn: hasAnyWeightValue || exerciseRequiresWeight(item, savedExercise),
+      primaryLabel: "Time",
+      primaryUnit: "s",
+    };
+  }
+
+  if (fallbackMode === "weight-reps" || exerciseRequiresWeight(item, savedExercise)) {
+    return {
+      inputMode: "weight-reps",
+      showWeightColumn: true,
+      primaryLabel: "Reps",
+      primaryUnit: "",
+    };
+  }
+
+  return {
+    inputMode: "reps",
+    showWeightColumn: false,
+    primaryLabel: "Reps",
+    primaryUnit: "",
+  };
 }
 export function applyAthleteWeights(
   workout: Workout,
@@ -1828,6 +2048,78 @@ export function assignProgram(
       };
     })
     .sort((a, b) => (a.dayOffset ?? 0) - (b.dayOffset ?? 0));
+}
+export type ProgramRemovalMode = "incomplete_future" | "all";
+export type AssignedProgramBatch = {
+  key: string;
+  programId: string;
+  programName: string;
+  athleteId: string;
+  startDate: string;
+  sessions: Scheduled[];
+  completedCount: number;
+  incompleteCount: number;
+};
+export function isScheduledSessionCompleted(session: Pick<Scheduled, "completed" | "completedAt">): boolean {
+  return Boolean(session.completed || session.completedAt);
+}
+export function groupAssignedProgramBatches(
+  sessions: Scheduled[],
+  programs: Program[],
+  athleteId?: string,
+): AssignedProgramBatch[] {
+  const byKey = new Map<string, Scheduled[]>();
+  for (const session of sessions) {
+    if (!session.programId) continue;
+    if (athleteId && session.athleteId !== athleteId) continue;
+    const key = session.assignmentId
+      ? `assignment::${session.assignmentId}`
+      : session.programStartDate
+        ? `${session.programId}::${session.athleteId}::${session.programStartDate}`
+        : `${session.programId}::${session.athleteId}`;
+    const bucket = byKey.get(key) ?? [];
+    bucket.push(session);
+    byKey.set(key, bucket);
+  }
+  const programNameById = new Map(programs.map((p) => [p.id, p.name]));
+  return Array.from(byKey.entries())
+    .map(([key, batchSessions]) => {
+      const sorted = [...batchSessions].sort((a, b) => a.date.localeCompare(b.date));
+      const first = sorted[0]!;
+      const programId = first.programId!;
+      const startDate = first.programStartDate ?? first.date;
+      const programName =
+        sorted.find((s) => s.programName)?.programName ??
+        programNameById.get(programId) ??
+        "Assigned program";
+      const completedCount = sorted.filter(isScheduledSessionCompleted).length;
+      return {
+        key,
+        programId,
+        programName,
+        athleteId: first.athleteId,
+        startDate,
+        sessions: sorted,
+        completedCount,
+        incompleteCount: sorted.length - completedCount,
+      };
+    })
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+}
+export function selectSessionsForProgramRemoval(
+  sessions: Scheduled[],
+  mode: ProgramRemovalMode,
+): { toRemove: Scheduled[]; protectedSessions: Scheduled[] } {
+  if (mode === "all") {
+    return { toRemove: [...sessions], protectedSessions: [] };
+  }
+  const toRemove: Scheduled[] = [];
+  const protectedSessions: Scheduled[] = [];
+  for (const session of sessions) {
+    if (isScheduledSessionCompleted(session)) protectedSessions.push(session);
+    else toRemove.push(session);
+  }
+  return { toRemove, protectedSessions };
 }
 export function assignSavedWorkout(
   workout: Workout,

@@ -57,6 +57,7 @@ import {
   exerciseRequiresWeight,
   findExerciseInLibrary,
   instantiateSavedBlock,
+  isEligibleForBilateralSideToggle,
   isListBlock,
   isRestBlock,
   isRestBlockItem,
@@ -1519,6 +1520,54 @@ function ExerciseCardRow({
           />
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {isEligibleForBilateralSideToggle(
+            {
+              exercise: item.exercise,
+              ...(resolvedMeta.isUnilateral !== undefined
+                ? { isUnilateral: resolvedMeta.isUnilateral }
+                : {}),
+              ...(item.side_mode !== undefined ? { side_mode: item.side_mode } : {}),
+            },
+            savedExercise,
+          ) && (() => {
+            const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
+              isIntervalTracking: isMpIntervalOnly || isWorkRestTime || loadKind === "time",
+              isUnilateralFallback: Boolean(resolvedMeta.isUnilateral),
+            });
+            const isSplitOn =
+              activeSideMode === "per_side" || activeSideMode === "alternating_split";
+            const nextLabels: SideLabels =
+              item.side_labels && item.side_labels[0]?.trim() && item.side_labels[1]?.trim()
+                ? resolveSideLabels(item)
+                : ["L", "R"];
+            return (
+              <button
+                type="button"
+                aria-pressed={isSplitOn}
+                aria-label={`Split L/R (2×) for ${item.exercise}`}
+                title={
+                  isSplitOn
+                    ? "Runs Left then Right (2×). Click to run once."
+                    : "Click to run twice: 1× Left, 1× Right."
+                }
+                data-testid={`header-side-toggle-${blockIndex}-${itemIndex}`}
+                className={`coach-side-toggle-btn ${isSplitOn ? "active" : ""}`}
+                onClick={() => {
+                  if (isSplitOn) {
+                    onUpdateItem({ side_mode: "none", per_side_work_sec: undefined });
+                  } else {
+                    onUpdateItem({
+                      side_mode: "per_side",
+                      side_labels: nextLabels,
+                      per_side_work_sec: undefined,
+                    });
+                  }
+                }}
+              >
+                L/R
+              </button>
+            );
+          })()}
           {onEditExercise && (
             <Button
               type="button"
@@ -1686,16 +1735,28 @@ function ExerciseCardRow({
           </>
         )}
 
-        {(isMpIntervalOnly ||
-          isWorkRestTime ||
-          loadKind === "time" ||
-          resolvedMeta.isUnilateral ||
-          (item.side_mode !== undefined && item.side_mode !== "none")) && (() => {
+        {isEligibleForBilateralSideToggle(
+          {
+            exercise: item.exercise,
+            ...(resolvedMeta.isUnilateral !== undefined
+              ? { isUnilateral: resolvedMeta.isUnilateral }
+              : {}),
+            ...(item.side_mode !== undefined ? { side_mode: item.side_mode } : {}),
+          },
+          savedExercise,
+        ) &&
+          (isMpIntervalOnly ||
+            isWorkRestTime ||
+            loadKind === "time" ||
+            (item.side_mode !== undefined && item.side_mode !== "none")) && (() => {
           const activeSideMode = resolveSideMode(item, item.sets[0] ?? null, {
             isIntervalTracking: isMpIntervalOnly || isWorkRestTime || loadKind === "time",
-            isUnilateralFallback: resolvedMeta.isUnilateral,
+            isUnilateralFallback: Boolean(resolvedMeta.isUnilateral),
           });
-          const activeLabels = resolveSideLabels(item);
+          const activeLabels: SideLabels =
+            item.side_labels && item.side_labels[0]?.trim() && item.side_labels[1]?.trim()
+              ? resolveSideLabels(item)
+              : ["L", "R"];
           const perSide = item.per_side_work_sec ?? [null, null];
           return (
             <div
@@ -1708,7 +1769,7 @@ function ExerciseCardRow({
               {(
                 [
                   ["none", "Single (1x)"],
-                  ["per_side", "R + L (2x)"],
+                  ["per_side", "L/R (2×)"],
                   ["alternating_split", "Split Labels"],
                 ] as const
               ).map(([modeVal, modeLabel]) => {
@@ -2307,6 +2368,7 @@ function StructuredBlockCard({
   onCopyToClipboard,
   onSaveTemplate,
   onRemove,
+  onExerciseRemoved,
   onCreateExercise,
   onEditExercise,
   coachExerciseDefaults,
@@ -2329,6 +2391,7 @@ function StructuredBlockCard({
   onCopyToClipboard: () => void;
   onSaveTemplate: (name: string) => void;
   onRemove: () => void;
+  onExerciseRemoved?: ((prevBlock: Block, removedExerciseName: string) => void) | undefined;
   onCreateExercise?: ((input: string | CreateCustomExerciseInput) => Exercise) | undefined;
   onEditExercise?: ((exerciseName: string) => void) | undefined;
   coachExerciseDefaults?: Record<string, CoachExerciseAttributeToken[]> | undefined;
@@ -2555,6 +2618,8 @@ function StructuredBlockCard({
 
   const removeItemAtIndex = (itemIndex: number) => {
     if (items.length <= 1) return;
+    const prevBlock = structuredClone(block);
+    const removedName = items[itemIndex]?.exercise ?? "exercise";
     if (itemIndex === 0) {
       const promoted = reorderBlockExercises(block, 1, 0);
       const remaining = (promoted.subExercises ?? []).slice(1);
@@ -2562,6 +2627,7 @@ function StructuredBlockCard({
       if (remaining.length) next.subExercises = remaining;
       else delete next.subExercises;
       onChange(next);
+      onExerciseRemoved?.(prevBlock, removedName);
       return;
     }
     const remaining = subs.filter((_, idx) => idx !== itemIndex - 1);
@@ -2569,6 +2635,7 @@ function StructuredBlockCard({
     if (remaining.length) next.subExercises = remaining;
     else delete next.subExercises;
     onChange(next);
+    onExerciseRemoved?.(prevBlock, removedName);
   };
 
   const setRoundCount = (nextRounds: number) => {
@@ -3287,6 +3354,7 @@ export function WorkoutBuilderPanel({
   coachExerciseDefaults = {},
   onSaveCoachDefaults,
   onResetCoachDefaults,
+  onNotice,
 }: {
   value: Workout | "new";
   athletes: Athlete[];
@@ -3308,11 +3376,22 @@ export function WorkoutBuilderPanel({
   onResetCoachDefaults?: (
     exerciseId: string,
   ) => Promise<{ ok: boolean; error: string | null }> | void;
+  onNotice?:
+    | ((
+        text: string,
+        tone?: "success" | "error",
+        action?: { label: string; onClick: () => void },
+      ) => void)
+    | undefined;
 }) {
   const [localSavedBlocks, setLocalSavedBlocks] = useState<SavedBlock[]>(() => savedBlocks);
   const activeSavedBlocks = onSaveBlockTemplate ? savedBlocks : localSavedBlocks;
   const [localExercises, setLocalExercises] = useState<Exercise[]>([]);
   const [editingLibraryExercise, setEditingLibraryExercise] = useState<Exercise | null>(null);
+  const [localUndoNotice, setLocalUndoNotice] = useState<{
+    text: string;
+    onUndo: () => void;
+  } | null>(null);
   const effectiveExercises = useMemo(() => {
     if (!localExercises.length) return exercises;
     const byId = new Map(localExercises.map((e) => [e.id, e]));
@@ -3746,6 +3825,21 @@ export function WorkoutBuilderPanel({
                         blocks: prev.blocks.filter((b) => b.id !== block.id),
                       }))
                     }
+                    onExerciseRemoved={(prevBlock, removedName) => {
+                      const message = `Removed ${removedName}.`;
+                      const handleUndo = () => {
+                        setForm((prev) => ({
+                          ...prev,
+                          blocks: prev.blocks.map((b) => (b.id === prevBlock.id ? prevBlock : b)),
+                        }));
+                        setLocalUndoNotice(null);
+                      };
+                      if (onNotice) {
+                        onNotice(message, "success", { label: "Undo", onClick: handleUndo });
+                      } else {
+                        setLocalUndoNotice({ text: message, onUndo: handleUndo });
+                      }
+                    }}
                   />
                   {renderAdjacentSlot(blockIdx + 1)}
                 </div>
@@ -3868,6 +3962,25 @@ export function WorkoutBuilderPanel({
             </>
           )}
         </>
+      )}
+
+      {localUndoNotice && (
+        <div
+          role="status"
+          data-testid="workout-builder-undo-toast"
+          className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/60 px-3 py-2 text-xs mb-2"
+        >
+          <span>{localUndoNotice.text}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-[11px]"
+            onClick={localUndoNotice.onUndo}
+          >
+            Undo
+          </Button>
+        </div>
       )}
 
       <div className="form-actions">

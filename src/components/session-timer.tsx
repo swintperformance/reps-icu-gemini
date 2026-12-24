@@ -14,8 +14,10 @@ import { Button } from '@/components/ui/button';
 import { useTraining } from './training-context';
 import {
   addIntervalSeconds,
-  advanceSessionStep,
+  advanceSideSubStepOrStep,
   firstIncompleteStepIndex,
+  formatCountUpClock,
+  getActiveSideSegment,
   sessionClock,
   startTimer,
   stepTargetSeconds,
@@ -26,7 +28,7 @@ import {
   type SessionStep,
   type StepRestRecord,
 } from '@/lib/session-timer';
-import type { Scheduled } from '@/lib/training';
+import { isListBlock, type Scheduled } from '@/lib/training';
 
 export { sessionClock };
 
@@ -108,21 +110,20 @@ export function SessionTimer({
   const pausedSec = state && now !== null ? timerPausedSeconds(state, now) : 0;
   const addedSec = state?.addedSeconds ?? 0;
   const isFinished = workout.completed || (state !== undefined && state.endedAt !== null);
+  const activeBlock = activeStep ? workout.blocks[activeStep.blockIndex] : undefined;
+  const isListActive = Boolean(activeBlock && isListBlock(activeBlock));
   const hasInterval = !isFinished && activeStep !== undefined && activeStep.intervalKind !== 'none' && activeStep.timerMode !== 'off';
+  const isCountUp = !isFinished && activeStep !== undefined && !hasInterval;
   const isPaused = !isFinished && state !== undefined && state.pausedAt !== null;
   const targetSec = state ? stepTargetSeconds(activeStep, state) : (activeStep?.baseSeconds ?? 0);
   const sideSegments = activeStep?.sideSegments;
-  const activeSideInfo = (() => {
-    if (!hasInterval || !sideSegments || sideSegments.length === 0) return null;
-    let offset = 0;
-    for (const seg of sideSegments) {
-      if (elapsed.phase < offset + seg.seconds) {
-        return { segment: seg, remaining: Math.max(0, offset + seg.seconds - elapsed.phase) };
-      }
-      offset += seg.seconds;
-    }
-    const last = sideSegments[sideSegments.length - 1]!;
-    return { segment: last, remaining: 0 };
+  const activeSideInfo = hasInterval ? getActiveSideSegment(sideSegments, elapsed.phase) : null;
+  const sideBadgeText = (() => {
+    const raw = activeSideInfo?.segment.sideLabel?.trim();
+    if (!raw) return null;
+    if (/^r$/i.test(raw)) return 'Right';
+    if (/^l$/i.test(raw)) return 'Left';
+    return raw;
   })();
   const isWorkRestStep =
     hasInterval &&
@@ -133,7 +134,7 @@ export function SessionTimer({
     ? activeSideInfo.segment.phase === 'Work'
     : isWorkRestStep && elapsed.phase < activeStep.workSeconds;
   const remainingSec = activeSideInfo
-    ? activeSideInfo.remaining
+    ? activeSideInfo.remainingSec
     : hasInterval
       ? isWorkPhase
         ? Math.max(0, activeStep.workSeconds - elapsed.phase)
@@ -171,7 +172,11 @@ export function SessionTimer({
     if (isPaused) return;
     const current = stateRef.current;
     if (!current || current.endedAt !== null) return;
-    const { state: next, completedStep } = advanceSessionStep(current, stepsRef.current, Date.now());
+    const { state: next, completedStep } = advanceSideSubStepOrStep(
+      current,
+      stepsRef.current,
+      Date.now(),
+    );
     stateRef.current = next;
     t.setTimers(prev => ({ ...prev, [workout.id]: next }));
     if (completedStep) {
@@ -183,24 +188,34 @@ export function SessionTimer({
     ? 'Finished'
     : !activeStep
       ? (isPaused ? 'Interval · Paused' : 'Complete')
-      : activeSideInfo
-        ? isPaused
-          ? `${activeSideInfo.segment.phase} · Paused`
-          : activeSideInfo.segment.sideLabel
-            ? `${activeSideInfo.segment.phase} · ${activeSideInfo.segment.sideLabel}`
+      : isCountUp
+        ? (isPaused ? 'Stopwatch · Paused' : 'Stopwatch')
+        : activeSideInfo
+          ? isPaused
+            ? `${activeSideInfo.segment.phase} · Paused`
             : activeSideInfo.segment.phase
-        : activeStep.intervalKind === 'rest'
-          ? (isPaused ? 'Rest · Paused' : 'Rest')
-          : isWorkRestStep
-            ? isWorkPhase
-              ? (isPaused ? 'Work · Paused' : 'Work')
-              : (isPaused ? 'Rest · Paused' : 'Rest')
-            : hasInterval
-              ? (isPaused ? 'Interval · Paused' : 'Interval')
+          : activeStep.intervalKind === 'rest'
+            ? (isPaused ? 'Rest · Paused' : 'Rest')
+            : isWorkRestStep
+              ? isWorkPhase
+                ? (isPaused ? 'Work · Paused' : 'Work')
+                : (isPaused ? 'Rest · Paused' : 'Rest')
               : (isPaused ? 'Interval · Paused' : 'Interval');
 
+  const rightClockText = hasInterval
+    ? paddedShortClock(remainingSec)
+    : isFinished
+      ? 'Done'
+      : activeStep
+        ? formatCountUpClock(elapsed.phase)
+        : 'Ready';
+  const showInlineNext = isListActive && !isFinished && !isPaused && Boolean(activeStep);
+
   return (
-    <section className="session-timer" aria-label="Session timer">
+    <section
+      className={`session-timer${isListActive ? ' session-timer-list' : ''}`}
+      aria-label="Session timer"
+    >
       <div className="timer-readouts">
         <div className="timer-col">
           <span className="timer-label">Session</span>
@@ -208,9 +223,32 @@ export function SessionTimer({
         </div>
         <div className="timer-col timer-col-right">
           <span className="timer-label" data-testid="interval-mode">{phaseTitle}</span>
-          <strong className="timer-value" data-testid="interval-clock">
-            {hasInterval ? paddedShortClock(remainingSec) : isFinished ? 'Done' : activeStep ? 'Open' : 'Ready'}
-          </strong>
+          <div className="timer-right-inline" data-testid="timer-right-controls">
+            {sideBadgeText && hasInterval && (
+              <span
+                className="timer-side-badge"
+                data-testid="interval-side-badge"
+                title={activeSideInfo?.segment.sideLabel}
+              >
+                {sideBadgeText}
+              </span>
+            )}
+            <strong className="timer-value" data-testid="interval-clock">
+              {rightClockText}
+            </strong>
+            {showInlineNext && (
+              <Button
+                variant="ghost"
+                type="button"
+                className="timer-next-inline"
+                aria-label="Next step"
+                onClick={handleNext}
+              >
+                Next
+                <ChevronRight size={14} />
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -278,7 +316,7 @@ export function SessionTimer({
               +30s
             </Button>
           )}
-          {activeStep && (
+          {!showInlineNext && activeStep && (
             <Button variant="ghost" type="button" className="timer-pill" aria-label="Next step" onClick={handleNext}>
               Next
               <ChevronRight size={16} />
@@ -290,7 +328,9 @@ export function SessionTimer({
       {(activeSideInfo || ((hasInterval || isPaused) && (pausedSec >= 1 || addedSec > 0))) && (
         <div className="timer-subbar">
           <span className="truncate" data-testid="active-segment-label">
-            {activeSideInfo ? activeSideInfo.segment.label : (activeStep?.label ?? workout.name)}
+            {activeSideInfo
+              ? `${activeSideInfo.segment.label}${sideSegments && sideSegments.length > 1 ? ` · ${activeSideInfo.index + 1}/${sideSegments.length}` : ''}`
+              : (activeStep?.label ?? workout.name)}
           </span>
           {(pausedSec >= 1 || addedSec > 0) && (
             <span className="timer-meta" data-testid="interval-extra">

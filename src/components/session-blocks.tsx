@@ -12,9 +12,7 @@ import {
   detectOneRmAnomalies,
   effortLabelToMode,
   estimateSession1RMFromRir,
-  exerciseInputMode,
   exerciseMaxEntry,
-  exerciseRequiresWeight,
   findExerciseInLibrary,
   inferImplementCountFromName,
   isFinalWorkingSet,
@@ -23,10 +21,12 @@ import {
   isSafeMediaUrl,
   isSetRirManual,
   normalizeBlockType,
+  resolveAthleteDisplayColumns,
   resolveAutoProjectedRir,
-  resolveEffectiveDefaultAttributes,
   resolveFinalSetRir,
   resolveSetTestMode,
+  resolveSideLabels,
+  resolveSideMode,
   type Athlete,
   type BlockItem,
   type CoachExerciseAttributeToken,
@@ -114,6 +114,7 @@ type SessionBlocksProps = {
   steps: SessionStep[];
   activeStepIndex: number;
   onChangeWorkout: (next: Scheduled) => void;
+  onSetCheckOff?: () => void;
   onToggleBlockTimer?: (blockIndex: number) => void;
   mode?: "active" | "overview";
   paused?: boolean;
@@ -127,6 +128,7 @@ export function SessionBlocks({
   steps,
   activeStepIndex,
   onChangeWorkout,
+  onSetCheckOff,
   onToggleBlockTimer,
   mode = "active",
   paused = false,
@@ -307,52 +309,9 @@ export function SessionBlocks({
                   const coachOverride = savedExercise
                     ? (coachExerciseDefaults[savedExercise.id] ?? null)
                     : null;
-                  const hasExplicitItemAttrs = Boolean(
-                    item.attributes && item.attributes.length > 0,
-                  );
-                  const isMpExercise =
-                    item.effortMode === "MP" ||
-                    savedExercise?.defaultEffort === "Movement Prep (MP)";
-                  const hasOverrideOrBankAttrs = Boolean(
-                    !hasExplicitItemAttrs &&
-                      savedExercise &&
-                      ((coachOverride && coachOverride.length > 0) ||
-                        (savedExercise.defaultAttributes &&
-                          savedExercise.defaultAttributes.length > 0) ||
-                        isMpExercise),
-                  );
-                  const effectiveDefaultAttrs =
-                    hasOverrideOrBankAttrs && savedExercise
-                      ? resolveEffectiveDefaultAttributes(savedExercise, coachOverride)
-                      : null;
-                  const explicitHasWeightOrPct = Boolean(
-                    hasExplicitItemAttrs &&
-                      item.attributes!.some((a) => a === "weight" || a === "percent"),
-                  );
-                  const explicitHasTimeOrIntervalOnly = Boolean(
-                    hasExplicitItemAttrs &&
-                      item.attributes!.some((a) => a === "time" || a === "interval") &&
-                      !item.attributes!.includes("reps") &&
-                      !explicitHasWeightOrPct,
-                  );
-                  const inputMode = hasExplicitItemAttrs
-                    ? explicitHasTimeOrIntervalOnly
-                      ? "time"
-                      : explicitHasWeightOrPct
-                        ? "weight-reps"
-                        : "reps"
-                    : effectiveDefaultAttrs
-                      ? (effectiveDefaultAttrs.includes("distance_or_time") ||
-                          effectiveDefaultAttrs.includes("interval")) &&
-                        !effectiveDefaultAttrs.includes("reps") &&
-                        !effectiveDefaultAttrs.includes("weight") &&
-                        !effectiveDefaultAttrs.includes("pct_1rm")
-                        ? "time"
-                        : effectiveDefaultAttrs.includes("weight") ||
-                            effectiveDefaultAttrs.includes("pct_1rm")
-                          ? "weight-reps"
-                          : "reps"
-                      : exerciseInputMode(item);
+                  const { inputMode, showWeightColumn, primaryLabel, primaryUnit } =
+                    resolveAthleteDisplayColumns(item, savedExercise, coachOverride);
+                  const isTimedMode = inputMode === "time" || inputMode === "interval";
                   const setPercents = item.sets.map((s) =>
                     s.percent !== undefined ? s.percent : item.percent,
                   );
@@ -365,13 +324,15 @@ export function SessionBlocks({
                     athlete && hasAnyPercent
                       ? exerciseMaxEntry(athlete.maxes, item.exercise)
                       : undefined;
-                  const showWeightColumn = hasExplicitItemAttrs
-                    ? explicitHasWeightOrPct || exerciseRequiresWeight(item, savedExercise)
-                    : effectiveDefaultAttrs
-                      ? effectiveDefaultAttrs.includes("weight") ||
-                        effectiveDefaultAttrs.includes("pct_1rm")
-                      : inputMode === "weight-reps" ||
-                        exerciseRequiresWeight(item, savedExercise);
+                  const isUnilateralResolved =
+                    item.isUnilateral ?? savedExercise?.isUnilateral ?? false;
+                  const resolvedSideMode = resolveSideMode(item, item.sets[0] ?? null, {
+                    isIntervalTracking: isTimedMode,
+                    isUnilateralFallback: isUnilateralResolved,
+                  });
+                  const showSideBadge =
+                    resolvedSideMode === "per_side" || resolvedSideMode === "alternating_split";
+                  const sideLabels = showSideBadge ? resolveSideLabels(item) : null;
                   const previewGif = isSafeMediaUrl(savedExercise?.previewGifUrl);
                   const safeVideoUrl = isSafeMediaUrl(savedExercise?.videoUrl);
                   const showGif = Boolean(previewGif && !brokenGifs[previewGif]);
@@ -379,8 +340,6 @@ export function SessionBlocks({
                     item.implementCount ??
                     savedExercise?.implementCount ??
                     inferImplementCountFromName(item.exercise);
-                  const isUnilateralResolved =
-                    item.isUnilateral ?? savedExercise?.isUnilateral ?? false;
                   const hasExplicitSide = /(?:^|\s|\()(R|L|Right|Left)\)?$/i.test(
                     item.exercise.trim(),
                   );
@@ -402,8 +361,19 @@ export function SessionBlocks({
                       data-exercise-active={isExerciseActive ? "true" : undefined}
                       key={item.id}
                     >
-                      <div className="player-exercise-left">
-                        <h3 className="player-exercise-title">{item.exercise}</h3>
+                      <div className="player-exercise-left min-w-0">
+                        <div className="flex min-w-0 items-center gap-1.5 flex-wrap">
+                          <h3 className="player-exercise-title min-w-0">{item.exercise}</h3>
+                          {showSideBadge && sideLabels && (
+                            <span
+                              className="player-side-badge shrink-0"
+                              data-testid={`player-side-badge-${blockIndex}-${item.id}`}
+                              title={`Runs ${sideLabels[0]} then ${sideLabels[1]} (2×)`}
+                            >
+                              R/L
+                            </span>
+                          )}
+                        </div>
                         {showGif && previewGif && (
                           <img
                             src={previewGif}
@@ -448,7 +418,7 @@ export function SessionBlocks({
                               {implCount === 2 ? "Weight (ea)" : "Weight"}
                             </span>
                           )}
-                          <span>{inputMode === "time" ? "Time" : "Reps"}</span>
+                          <span>{primaryLabel}</span>
                           <span />
                         </div>
                         {item.sets.map((set, roundIndex) => {
@@ -510,7 +480,7 @@ export function SessionBlocks({
                           const testMeta = SET_TEST_MODE_OPTIONS.find(
                             (opt) => opt.value === testMode,
                           );
-                          const showRirField = inputMode !== "time" && (isFinal || isTestSet);
+                          const showRirField = !isTimedMode && (isFinal || isTestSet);
                           const rawEst1Rm =
                             inputMode === "weight-reps" &&
                             set.weight !== null &&
@@ -587,7 +557,7 @@ export function SessionBlocks({
                                   ) : (
                                     <span className="player-set-label">Set {roundIndex + 1}</span>
                                   )}
-                                  {inputMode !== "time" && !isFinal && !isTestSet && (
+                                  {!isTimedMode && !isFinal && !isTestSet && (
                                     <button
                                       type="button"
                                       disabled={isOverview || locked}
@@ -681,19 +651,25 @@ export function SessionBlocks({
                                   }
                                 >
                                   <input
-                                    aria-label={`${name} ${inputMode === "time" ? "time" : "reps"}`}
+                                    aria-label={`${name} ${inputMode === "interval" ? "interval" : inputMode === "time" ? "time" : "reps"}`}
                                     className="set-input"
                                     type="number"
                                     inputMode="numeric"
                                     enterKeyHint="done"
                                     autoComplete="off"
-                                    min={inputMode === "time" ? 0 : 1}
-                                    step={inputMode === "time" ? 5 : 1}
+                                    min={isTimedMode ? 0 : 1}
+                                    step={isTimedMode ? 5 : 1}
                                     readOnly={isOverview}
                                     disabled={!isOverview && !editable}
                                     tabIndex={isOverview ? -1 : undefined}
-                                    value={inputMode === "time" ? set.workSeconds || "" : set.reps}
-                                    placeholder={inputMode === "time" ? "—" : ""}
+                                    value={
+                                      inputMode === "interval"
+                                        ? (set.intervalSec ?? set.interval) || ""
+                                        : inputMode === "time"
+                                          ? set.workSeconds || ""
+                                          : set.reps
+                                    }
+                                    placeholder={isTimedMode ? "—" : ""}
                                     onChange={(e) => {
                                       if (isOverview) return;
                                       const parsed = Number(e.target.value);
@@ -702,15 +678,18 @@ export function SessionBlocks({
                                         blockIndex,
                                         item,
                                         roundIndex,
-                                        inputMode === "time"
-                                          ? { workSeconds: Math.max(0, safeVal) }
-                                          : { reps: Math.max(1, safeVal) },
+                                        inputMode === "interval"
+                                          ? {
+                                              interval: Math.max(0, safeVal),
+                                              intervalSec: Math.max(0, safeVal),
+                                            }
+                                          : inputMode === "time"
+                                            ? { workSeconds: Math.max(0, safeVal) }
+                                            : { reps: Math.max(1, safeVal) },
                                       );
                                     }}
                                   />
-                                  <span className="set-unit">
-                                    {inputMode === "time" ? "s" : ""}
-                                  </span>
+                                  <span className="set-unit">{primaryUnit}</span>
                                 </label>
                                 {isOverview ? (
                                   <span
@@ -738,7 +717,11 @@ export function SessionBlocks({
                                         setEditingStep(step.index);
                                         return;
                                       }
-                                      updateSet(blockIndex, item, roundIndex, { done: !set.done });
+                                      const nextDone = !set.done;
+                                      updateSet(blockIndex, item, roundIndex, { done: nextDone });
+                                      if (nextDone && onSetCheckOff) {
+                                        onSetCheckOff();
+                                      }
                                     }}
                                   >
                                     {locked ? (
@@ -753,7 +736,7 @@ export function SessionBlocks({
                               </div>
                               {!showRirField &&
                                 !isOverview &&
-                                inputMode !== "time" &&
+                                !isTimedMode &&
                                 isSetRirEditorOpen && (
                                   <div
                                     className="player-final-rir-row"
