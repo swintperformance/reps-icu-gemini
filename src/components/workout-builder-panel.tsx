@@ -2931,7 +2931,7 @@ function StructuredBlockCard({
         </div>
       )}
       {savedToast && (
-        <p className="text-[11px] font-semibold text-emerald-600 px-3 pt-2" role="status">
+        <p className="text-[11px] font-semibold text-primary px-3 pt-2" role="status">
           Saved &ldquo;{templateName}&rdquo; to Saved Blocks library.
         </p>
       )}

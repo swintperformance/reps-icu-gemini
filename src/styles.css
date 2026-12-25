@@ -80,19 +80,19 @@
   --card-foreground: oklch(0.129 0.042 264.695);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.129 0.042 264.695);
-  --primary: oklch(0.83 0.17 135);
-  --primary-foreground: oklch(0.22 0.035 140);
+  --primary: oklch(0.62 0.21 42);
+  --primary-foreground: oklch(0.99 0 0);
   --secondary: oklch(0.968 0.007 247.896);
   --secondary-foreground: oklch(0.208 0.042 265.755);
   --muted: oklch(0.96 0.003 150);
   --muted-foreground: oklch(0.55 0.01 155);
-  --accent: oklch(0.95 0.035 135);
-  --accent-foreground: oklch(0.3 0.065 140);
+  --accent: oklch(0.95 0.04 50);
+  --accent-foreground: oklch(0.38 0.13 40);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(0.984 0.003 247.858);
   --border: oklch(0.92 0.004 150);
   --input: oklch(0.9 0.008 150);
-  --ring: oklch(0.7 0.14 140);
+  --ring: oklch(0.62 0.21 42);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -1513,7 +1513,7 @@ input[type="number"].input {
   --player-pill: oklch(0.32 0.006 260);
   --player-pill-hover: oklch(0.38 0.006 260);
   --player-pill-border: oklch(0.43 0.006 260);
-  --player-banner: oklch(0.58 0.21 248);
+  --player-banner: oklch(0.62 0.21 42);
   --player-banner-fg: oklch(0.99 0 0);
   --player-rest: oklch(0.46 0.006 260);
   --player-rest-fg: oklch(0.98 0 0);
@@ -1526,10 +1526,10 @@ input[type="number"].input {
   --player-thumb-fg: oklch(0.26 0.005 260);
   --player-thumb-silhouette: oklch(0.66 0.004 260);
   --player-subtle: oklch(0.25 0.005 260);
-  --player-paused: oklch(0.32 0.08 248);
+  --player-paused: oklch(0.34 0.09 42);
   --player-input-upcoming: oklch(0.39 0.006 260);
   --player-thumb-upcoming: oklch(0.42 0.006 260);
-  --player-focus-shadow: 0 0 0 2px oklch(0.58 0.21 248 / 0.22);
+  --player-focus-shadow: 0 0 0 2px oklch(0.62 0.21 42 / 0.24);
   --player-timer-shadow: 0 4px 14px oklch(0 0 0 / 0.25);
 }
 [role="dialog"].workout-player-dialog {
@@ -2183,7 +2183,7 @@ input[type="number"].input {
 }
 .player-exercise-row-active {
   border-color: var(--player-banner);
-  background: oklch(0.58 0.21 248 / 0.08);
+  background: oklch(0.62 0.21 42 / 0.1);
 }
 .player-exercise-left {
   min-width: 0;
@@ -3818,8 +3818,8 @@ input[type="number"].input {
   --coach-border: oklch(0.35 0.025 248);
   --coach-text: oklch(0.96 0.008 245);
   --coach-muted: oklch(0.76 0.018 245);
-  --coach-accent: oklch(0.72 0.14 228);
-  --coach-accent-soft: oklch(0.32 0.07 228);
+  --coach-accent: oklch(0.72 0.18 46);
+  --coach-accent-soft: oklch(0.33 0.09 44);
   --background: var(--coach-bg);
   --foreground: var(--coach-text);
   --card: var(--coach-surface);
@@ -3944,7 +3944,7 @@ input[type="number"].input {
   color: var(--primary-foreground);
   border-color: var(--primary);
   font-weight: 800;
-  box-shadow: 0 0 0 2px oklch(0.83 0.17 135 / 0.28);
+  box-shadow: 0 0 0 2px oklch(0.72 0.18 46 / 0.28);
 }
 .coach-sync-bar {
   display: flex;
@@ -3982,7 +3982,7 @@ input[type="number"].input {
   color: var(--primary-foreground);
   border-color: var(--primary);
   font-weight: 800;
-  box-shadow: 0 0 0 2px oklch(0.83 0.17 135 / 0.25);
+  box-shadow: 0 0 0 2px oklch(0.72 0.18 46 / 0.25);
 }
 .coach-action-btn {
   display: inline-flex;
@@ -4249,13 +4249,13 @@ input[type="number"].input {
 }
 .coach-adj-drop-slot.armed {
   min-height: 12px;
-  border: 1px dashed oklch(0.65 0.14 228 / 0.5);
-  background: oklch(0.55 0.12 228 / 0.08);
+  border: 1px dashed oklch(0.72 0.18 46 / 0.5);
+  background: oklch(0.62 0.16 44 / 0.08);
 }
 .coach-adj-drop-slot.active {
   min-height: 26px;
   border: 1.5px dashed var(--primary);
-  background: oklch(0.83 0.17 135 / 0.2);
+  background: oklch(0.72 0.18 46 / 0.2);
   color: var(--foreground);
 }
 .coach-builder-canvas .coach-adj-drop-slot.active {
@@ -4461,9 +4461,9 @@ input[type="number"].input {
     background-color 0.14s;
 }
 .coach-block-timer-toggle.is-work_rest {
-  border-color: oklch(0.75 0.15 215);
-  color: oklch(0.86 0.13 215);
-  background: oklch(0.75 0.15 215 / 0.14);
+  border-color: var(--coach-accent);
+  color: oklch(0.86 0.12 52);
+  background: oklch(0.72 0.18 46 / 0.16);
 }
 .coach-block-timer-toggle.is-interval {
   border-color: var(--coach-accent);
@@ -4483,9 +4483,9 @@ input[type="number"].input {
   flex-shrink: 0;
   max-width: 100%;
   border-radius: 9999px;
-  border: 1px solid oklch(0.72 0.14 195 / 0.45);
-  background: oklch(0.72 0.14 195 / 0.14);
-  color: oklch(0.32 0.08 205);
+  border: 1px solid oklch(0.62 0.21 42 / 0.45);
+  background: oklch(0.62 0.21 42 / 0.14);
+  color: oklch(0.42 0.16 38);
   padding: 1px 6px;
   font-size: 10px;
   font-weight: 750;
@@ -4544,7 +4544,7 @@ input[type="number"].input {
 .builder-exercise-card.drop-in-block {
   border-top: 2px solid var(--player-banner);
   box-shadow: inset 0 0 0 1px var(--player-banner);
-  background: oklch(0.58 0.21 248 / 0.14);
+  background: oklch(0.62 0.21 42 / 0.14);
 }
 .coach-prog-ex-name-row {
   display: flex;
@@ -5117,9 +5117,9 @@ input[type="number"].input {
   background: var(--coach-bg);
 }
 .exlib-origin-tag.custom {
-  color: var(--primary);
-  border-color: oklch(0.72 0.14 135 / 0.45);
-  background: oklch(0.28 0.06 135 / 0.25);
+  color: var(--coach-accent);
+  border-color: oklch(0.72 0.18 46 / 0.45);
+  background: oklch(0.33 0.09 44 / 0.35);
 }
 .exlib-effort-cell {
   display: grid;
@@ -5323,14 +5323,14 @@ input[type="number"].input {
   color: var(--coach-text);
 }
 .coach-test-mode-select.mode-rep-out {
-  border-color: oklch(0.78 0.15 210);
-  background-color: oklch(0.78 0.15 210 / 0.16);
-  color: oklch(0.88 0.12 210);
+  border-color: var(--coach-accent);
+  background-color: oklch(0.72 0.18 46 / 0.16);
+  color: oklch(0.86 0.12 52);
 }
 .coach-test-mode-select.mode-rep-max {
-  border-color: var(--primary);
-  background-color: oklch(0.83 0.17 135 / 0.2);
-  color: var(--primary);
+  border-color: var(--coach-accent);
+  background-color: oklch(0.72 0.18 46 / 0.22);
+  color: var(--coach-accent);
 }
 .coach-prog-ex-edit:hover {
   background: var(--coach-accent-soft);
@@ -5465,8 +5465,8 @@ input[type="number"].input {
   color: var(--foreground);
 }
 .player-final-rir-auto.active {
-  background: oklch(0.83 0.17 135 / 0.25);
-  border-color: oklch(0.7 0.14 140 / 0.6);
+  background: oklch(0.62 0.21 42 / 0.16);
+  border-color: oklch(0.62 0.21 42 / 0.55);
   color: var(--foreground);
 }
 .player-final-rir-auto:disabled {
@@ -5476,22 +5476,22 @@ input[type="number"].input {
 .player-est-1rm {
   font-size: 11px;
   font-weight: 700;
-  color: var(--primary-foreground);
-  background: oklch(0.83 0.17 135 / 0.35);
+  color: oklch(0.38 0.14 38);
+  background: oklch(0.62 0.21 42 / 0.14);
   border-radius: 4px;
   padding: 2px 6px;
 }
 .player-test-badge.rep-out {
-  background: oklch(0.75 0.14 215);
-  color: oklch(0.16 0.02 240);
+  background: var(--player-banner);
+  color: var(--player-banner-fg);
 }
 .player-test-badge.rep-max {
   background: var(--primary);
   color: var(--primary-foreground);
 }
 .set-input-box.player-test-target {
-  border-color: oklch(0.72 0.14 145);
-  box-shadow: 0 0 0 1px oklch(0.72 0.14 145 / 0.25);
+  border-color: var(--player-banner);
+  box-shadow: 0 0 0 1px oklch(0.62 0.21 42 / 0.25);
 }
 .player-test-proposal-wrap {
   display: flex;
@@ -5545,7 +5545,7 @@ input[type="number"].input {
   height: 20px;
   padding: 0 6px;
   border-radius: 5px;
-  background: oklch(0.83 0.17 135 / 0.28);
+  background: oklch(0.62 0.21 42 / 0.18);
   color: var(--foreground);
   font-size: 11px;
   font-weight: 800;
@@ -5606,12 +5606,12 @@ input[type="number"].input {
   padding: 2px 6px;
 }
 .pending-review-mode.rep-out {
-  background: oklch(0.75 0.14 215 / 0.22);
-  color: oklch(0.38 0.12 225);
+  background: oklch(0.62 0.21 42 / 0.16);
+  color: oklch(0.42 0.16 38);
 }
 .pending-review-mode.rep-max {
-  background: oklch(0.83 0.17 135 / 0.3);
-  color: oklch(0.32 0.11 140);
+  background: oklch(0.62 0.21 42 / 0.22);
+  color: oklch(0.38 0.14 38);
 }
 .pending-review-meta {
   display: flex;
@@ -5710,8 +5710,8 @@ input[type="number"].input {
   color: var(--foreground);
 }
 .player-set-rir-chip.is-manual {
-  background: oklch(0.83 0.17 135 / 0.25);
-  border-color: oklch(0.7 0.14 140 / 0.6);
+  background: oklch(0.62 0.21 42 / 0.16);
+  border-color: oklch(0.62 0.21 42 / 0.55);
   color: var(--foreground);
 }
 .player-set-rir-chip:disabled {

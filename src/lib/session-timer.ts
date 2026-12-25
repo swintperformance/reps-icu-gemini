@@ -26,6 +26,7 @@ export type TimerSegment = {
   sideLabel?: string;
   exerciseId?: string;
   exerciseName?: string;
+  setIndex?: number;
 };
 export type IntervalKind = 'block' | 'exercise' | 'rest' | 'none';
 export type ResolvedBlockTimerMode = 'work_rest' | 'interval' | 'off';
@@ -41,6 +42,9 @@ export type SessionStep = {
   blockIndex: number;
   blockId: string;
   roundIndex: number;
+  exerciseId?: string;
+  exerciseName?: string;
+  setIndex?: number;
   label: string;
   intervalKind: IntervalKind;
   timerMode?: ResolvedBlockTimerMode;
@@ -231,6 +235,97 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
   const isCircuit = !isList && workSubCount > 0;
   const inBlockRest = timerDisabled ? 0 : blockInBlockRestSeconds(block);
   const displayName = blockDisplayName(block);
+  if (isList) {
+    for (const item of workItems) {
+      item.sets.forEach((set, setIndex) => {
+        const activeWorkSeconds = Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0);
+        const setRestSec = Math.max(0, set.restIntervalSec ?? 0);
+        const setIntervalSec = Math.max(0, set.intervalSec ?? set.interval ?? 0);
+        const itemSideMode = resolveSideMode(item, set);
+        const isItemSplit =
+          itemSideMode === 'per_side' || itemSideMode === 'alternating_split';
+
+        let intervalKind: IntervalKind = 'none';
+        let baseSeconds = 0;
+        let restIntervalSec = 0;
+        let sideSegments: TimerSegment[] | undefined;
+        let workIncludedInBase = false;
+
+        if (!timerDisabled && resolved.mode !== 'off') {
+          const built = buildSetSideSegments(item, set, { setIndex });
+          if (built.segments.length > 0) {
+            intervalKind = 'exercise';
+            baseSeconds = built.totalSec;
+            workIncludedInBase = true;
+            if (resolved.mode === 'work_rest') {
+              restIntervalSec = setRestSec;
+            }
+            if (isItemSplit) {
+              sideSegments = built.segments;
+            }
+          } else if (resolved.mode === 'work_rest') {
+            intervalKind = 'exercise';
+            restIntervalSec = setRestSec;
+            baseSeconds = activeWorkSeconds + restIntervalSec;
+          } else if (resolved.mode === 'interval') {
+            intervalKind = 'exercise';
+            baseSeconds = setIntervalSec;
+          }
+        } else if (!timerDisabled) {
+          // Priority 3 count-up stopwatch; keep explicit interval for duration estimate only.
+          baseSeconds = setIntervalSec;
+        }
+
+        const label =
+          sideSegments && sideSegments[0]
+            ? sideSegments[0].label
+            : `${item.exercise} · Set ${setIndex + 1}`;
+        steps.push({
+          blockIndex,
+          blockId: block.id,
+          roundIndex: setIndex,
+          exerciseId: item.id,
+          exerciseName: item.exercise,
+          setIndex,
+          label,
+          intervalKind: sideSegments && sideSegments.length > 0 ? 'exercise' : intervalKind,
+          timerMode: resolved.mode,
+          baseSeconds,
+          workSeconds: activeWorkSeconds,
+          ...(restIntervalSec > 0 ? { restIntervalSec } : {}),
+          ...(workIncludedInBase ? { workIncludedInBase: true } : {}),
+          ...(sideSegments && sideSegments.length > 0 ? { sideSegments } : {}),
+        });
+      });
+    }
+    if (inBlockRest > 0) {
+      steps.push({
+        blockIndex,
+        blockId: block.id,
+        roundIndex: -1,
+        label: 'Rest',
+        intervalKind: 'rest',
+        baseSeconds: inBlockRest,
+        workSeconds: 0,
+      });
+    }
+    const transitionRest =
+      block.restAfterSeconds !== undefined && block.restAfterSeconds !== null && block.restAfterSeconds > 0 && blockIndex < totalBlocks - 1
+        ? block.restAfterSeconds
+        : 0;
+    if (transitionRest > 0) {
+      steps.push({
+        blockIndex,
+        blockId: block.id,
+        roundIndex: -1,
+        label: 'Rest',
+        intervalKind: 'rest',
+        baseSeconds: transitionRest,
+        workSeconds: 0,
+      });
+    }
+    return steps;
+  }
   block.sets.forEach((set, roundIndex) => {
     const activeWorkSeconds = usesBlockInterval
       ? Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0)
@@ -368,7 +463,7 @@ export function buildSetSideSegments(
     'exercise' | 'side_mode' | 'side_labels' | 'per_side_work_sec' | 'isUnilateral' | 'effortMode' | 'attributes'
   > & { id?: string },
   set: TrainingSet,
-  options?: { roundLabel?: string; isIntervalTracking?: boolean; isUnilateralFallback?: boolean },
+  options?: { roundLabel?: string; setIndex?: number; isIntervalTracking?: boolean; isUnilateralFallback?: boolean },
 ): { sideMode: SideMode; segments: TimerSegment[]; totalWorkSec: number; totalRestSec: number; totalSec: number } {
   const baseWork = Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0);
   const rest = Math.max(0, set.restIntervalSec ?? 0);
@@ -384,6 +479,7 @@ export function buildSetSideSegments(
   const meta = {
     ...(item.id ? { exerciseId: item.id } : {}),
     exerciseName: item.exercise,
+    ...(options?.setIndex !== undefined ? { setIndex: options.setIndex } : {}),
   };
   const segments: TimerSegment[] = [];
   let totalWorkSec = 0;
@@ -551,6 +647,11 @@ export function firstIncompleteStepIndex(workout: Workout): number {
     if (step.intervalKind === 'rest' || step.roundIndex < 0) return false;
     const block = workout.blocks[step.blockIndex];
     if (!block || isRestBlock(block)) return false;
+    if (step.exerciseId) {
+      const targetItem = blockWorkItems(block).find(item => item.id === step.exerciseId);
+      const targetSet = targetItem?.sets[step.setIndex ?? step.roundIndex];
+      return targetSet ? !targetSet.done : false;
+    }
     return blockWorkItems(block).some(item => {
       const set = item.sets[step.roundIndex];
       return set ? !set.done : false;
@@ -576,7 +677,7 @@ export function buildIntervalQueue(workout: Workout): TimerSegment[] {
     if (isList) {
       for (const item of workItems) {
         item.sets.forEach((set, sIdx) => {
-          const built = buildSetSideSegments(item, set, { roundLabel: `Set ${sIdx + 1}` });
+          const built = buildSetSideSegments(item, set, { roundLabel: `Set ${sIdx + 1}`, setIndex: sIdx });
           if (built.segments.length > 0) queue.push(...built.segments);
         });
       }
@@ -589,7 +690,7 @@ export function buildIntervalQueue(workout: Workout): TimerSegment[] {
         for (const item of workItems) {
           const set = item.sets[r];
           if (!set) continue;
-          const built = buildSetSideSegments(item, set, { roundLabel: `Round ${r + 1}` });
+          const built = buildSetSideSegments(item, set, { roundLabel: `Round ${r + 1}`, setIndex: r });
           if (built.segments.length > 0) queue.push(...built.segments);
         }
         if (inBlockRest > 0) {
@@ -768,8 +869,11 @@ export function applyCompletedStepToWorkout<T extends Workout>(workout: T, recor
   const next = structuredClone(workout);
   const block = next.blocks[record.step.blockIndex];
   if (!block || isRestBlock(block)) return next;
+  const targetExerciseId = record.step.exerciseId;
+  const targetSetIndex = record.step.setIndex ?? record.step.roundIndex;
   blockWorkItems(block).forEach(item => {
-    const set = item.sets[record.step.roundIndex];
+    if (targetExerciseId && item.id !== targetExerciseId) return;
+    const set = item.sets[targetSetIndex];
     if (!set) return;
     if (!set.done) {
       set.done = true;

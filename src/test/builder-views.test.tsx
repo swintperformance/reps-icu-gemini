@@ -2101,5 +2101,86 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
     expect(screen.getByLabelText("Bird Dog set 1 interval")).toHaveValue(60);
     unmountBd();
   });
+
+  it("highlights and auto-scrolls strictly to the active exerciseId and setIndex in LIST blocks", () => {
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+    try {
+      const listSession: Scheduled = {
+        id: "sched-list-scroll",
+        name: "Prep",
+        category: "Mobility/Isometric",
+        athleteId: sampleAthletes[0]!.id,
+        date: "2026-12-24",
+        completed: false,
+        blocks: [
+          {
+            id: "ex-cat-cow",
+            title: "Movement Prep",
+            blockType: "list",
+            exercise: "Cat-Cow",
+            percent: null,
+            effort: "MP",
+            effortMode: "MP",
+            attributes: ["interval"],
+            sets: [
+              { reps: 1, workSeconds: 0, weight: null, weightSource: null, done: false, interval: 20, intervalSec: 20 },
+              { reps: 1, workSeconds: 0, weight: null, weightSource: null, done: false, interval: 20, intervalSec: 20 },
+            ],
+            subExercises: [
+              {
+                id: "ex-bird-dog",
+                exercise: "Bird Dog",
+                isUnilateral: true,
+                side_mode: "per_side",
+                side_labels: ["R", "L"],
+                percent: null,
+                effort: "MP",
+                effortMode: "MP",
+                attributes: ["interval"],
+                sets: [
+                  { reps: 1, workSeconds: 0, weight: null, weightSource: null, done: false, interval: 30, intervalSec: 30 },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const steps = sessionSteps(listSession);
+      const { container, rerender, unmount } = render(
+        <SessionBlocks
+          workout={listSession}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={0}
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      expect(container.querySelector('[data-exercise-active="true"]')).toHaveAttribute("data-exercise-id", "ex-cat-cow");
+      expect(container.querySelector('[data-step-state="active"]')).toHaveAttribute("data-set-index", "0");
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+
+      // Advance to Bird Dog Set 1 (step 2) -> highlight leaves Cat-Cow immediately and auto-scrolls
+      rerender(
+        <SessionBlocks
+          workout={listSession}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={2}
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      expect(container.querySelector('[data-exercise-active="true"]')).toHaveAttribute("data-exercise-id", "ex-bird-dog");
+      expect(container.querySelector('[data-step-state="active"]')).toHaveAttribute("data-set-index", "0");
+      expect(container.querySelector('[data-exercise-id="ex-cat-cow"]')).not.toHaveAttribute("data-exercise-active");
+      expect(scrollSpy).toHaveBeenCalledTimes(2);
+      unmount();
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });
 

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Check, Lock, Pencil, Timer, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { shortClock } from "@/components/session-timer";
@@ -137,9 +137,29 @@ export function SessionBlocks({
   const [openRirKey, setOpenRirKey] = useState<string | null>(null);
   const [videoModal, setVideoModal] = useState<{ name: string; url: string } | null>(null);
   const [brokenGifs, setBrokenGifs] = useState<Record<string, boolean>>({});
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const isOverview = mode === "overview";
   const activeStep = steps[activeStepIndex];
   const unit = athlete?.unit ?? "lb";
+  const findStepForSet = (blockSteps: SessionStep[], itemId: string, roundIndex: number) =>
+    blockSteps.find((s) =>
+      s.exerciseId
+        ? s.exerciseId === itemId && (s.setIndex ?? s.roundIndex) === roundIndex
+        : s.roundIndex === roundIndex,
+    );
+
+  useEffect(() => {
+    if (isOverview || workout.completed) return;
+    const root = containerRef.current;
+    if (!root) return;
+    const activeTarget =
+      root.querySelector<HTMLElement>('[data-exercise-active="true"]') ??
+      root.querySelector<HTMLElement>('[data-step-state="active"]');
+    if (activeTarget && typeof activeTarget.scrollIntoView === "function") {
+      activeTarget.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [isOverview, workout.completed, activeStepIndex, activeStep?.exerciseId, activeStep?.setIndex]);
+
   const updateSet = (
     blockIndex: number,
     item: BlockItem,
@@ -148,10 +168,10 @@ export function SessionBlocks({
     clearRir = false,
   ) => {
     if (isOverview || paused) return;
-    const step = steps.find(
-      (s) =>
-        s.blockIndex === blockIndex && s.roundIndex === roundIndex && s.intervalKind !== "rest",
+    const blockSteps = steps.filter(
+      (s) => s.blockIndex === blockIndex && s.intervalKind !== "rest",
     );
+    const step = findStepForSet(blockSteps, item.id, roundIndex);
     if (!step || (!workout.completed && step.index > activeStepIndex)) return;
     const next = structuredClone(workout);
     const block = next.blocks[blockIndex];
@@ -171,7 +191,7 @@ export function SessionBlocks({
   };
 
   return (
-    <div className={paused ? "player-blocks-paused" : undefined}>
+    <div ref={containerRef} className={paused ? "player-blocks-paused" : undefined}>
       {workout.blocks.map((block, blockIndex) => {
         const restStep = steps.find(
           (s) => s.blockIndex === blockIndex && s.intervalKind === "rest",
@@ -235,15 +255,19 @@ export function SessionBlocks({
         const timerEnabled = block.timerEnabled !== false;
         const activeRoundIdx = active && activeStep ? activeStep.roundIndex : -1;
         const activeExerciseId =
-          !isOverview && !workout.completed && active && activeRoundIdx >= 0
-            ? (items.find(
-                (it) =>
-                  !isRestBlockItem(it) &&
-                  it.sets[activeRoundIdx] &&
-                  !it.sets[activeRoundIdx]!.done,
-              )?.id ??
-              items.find((it) => !isRestBlockItem(it))?.id ??
-              null)
+          !isOverview && !workout.completed && active && activeStep
+            ? activeStep.exerciseId
+              ? activeStep.exerciseId
+              : activeRoundIdx >= 0
+                ? (items.find(
+                    (it) =>
+                      !isRestBlockItem(it) &&
+                      it.sets[activeRoundIdx] &&
+                      !it.sets[activeRoundIdx]!.done,
+                  )?.id ??
+                  items.find((it) => !isRestBlockItem(it))?.id ??
+                  null)
+                : null
             : null;
         return (
           <Fragment key={block.id}>
@@ -358,6 +382,7 @@ export function SessionBlocks({
                   return (
                     <div
                       className={`player-exercise-row ${isExerciseActive ? "player-exercise-row-active" : ""}`}
+                      data-exercise-id={item.id}
                       data-exercise-active={isExerciseActive ? "true" : undefined}
                       key={item.id}
                     >
@@ -422,7 +447,7 @@ export function SessionBlocks({
                           <span />
                         </div>
                         {item.sets.map((set, roundIndex) => {
-                          const step = blockSteps.find((s) => s.roundIndex === roundIndex);
+                          const step = findStepForSet(blockSteps, item.id, roundIndex);
                           if (!step) return null;
                           const completed =
                             !isOverview && (workout.completed || step.index < activeStepIndex);
@@ -535,6 +560,7 @@ export function SessionBlocks({
                             <Fragment key={roundIndex}>
                               <div
                                 data-step-index={step.index}
+                                data-set-index={roundIndex}
                                 data-step-state={state}
                                 className={`player-set-row ${showWeightColumn ? "player-set-row-wr" : "player-set-row-single"} ${isOverview ? "player-set-row-overview" : isActive || revisit ? "player-set-row-active" : locked ? "player-set-row-locked" : "player-set-row-completed"}`}
                               >

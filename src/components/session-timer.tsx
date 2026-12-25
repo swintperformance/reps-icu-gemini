@@ -172,12 +172,14 @@ export function SessionTimer({
     if (isPaused) return;
     const current = stateRef.current;
     if (!current || current.endedAt !== null) return;
+    const clickTime = Date.now();
     const { state: next, completedStep } = advanceSideSubStepOrStep(
       current,
       stepsRef.current,
-      Date.now(),
+      clickTime,
     );
     stateRef.current = next;
+    setNow(clickTime);
     t.setTimers(prev => ({ ...prev, [workout.id]: next }));
     if (completedStep) {
       onCompleteRef.current([completedStep]);

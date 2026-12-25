@@ -2,15 +2,18 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   advanceSideSubStepOrStep,
+  applyCompletedStepToWorkout,
   buildIntervalQueue,
   buildSetSideSegments,
   computeBlockDurationSec,
   computeExerciseDurationSec,
   computeWorkoutDurationSec,
+  firstIncompleteStepIndex,
   formatCountUpClock,
   resetTimerPhase,
   sessionSteps,
   startTimer,
+  tickSessionTimer,
   timerElapsed,
 } from "./session-timer";
 import { calculateWorkload } from "./strength-workload-adapter";
@@ -394,15 +397,20 @@ describe("Unilateral/contralateral R/L interval splitting", () => {
       ],
     };
     const multiSteps = sessionSteps({ id: "w-multi", name: "Multi", category: "Strength", blocks: [multiBlock] });
-    assert.equal(multiSteps.length, 1);
-    const segs = multiSteps[0]?.sideSegments ?? [];
-    assert.equal(segs.length, 3);
-    assert.equal(segs[0]?.exerciseName, "Goblet Squat");
-    assert.equal(segs[0]?.sideLabel, undefined);
+    assert.equal(multiSteps.length, 2);
+    assert.equal(multiSteps[0]?.exerciseId, "blk-multi");
+    assert.equal(multiSteps[0]?.exerciseName, "Goblet Squat");
+    assert.equal(multiSteps[0]?.setIndex, 0);
+    assert.equal(multiSteps[0]?.sideSegments, undefined);
+    assert.equal(multiSteps[1]?.exerciseId, "sub-split");
+    assert.equal(multiSteps[1]?.exerciseName, "Side Plank");
+    assert.equal(multiSteps[1]?.setIndex, 0);
+    const segs = multiSteps[1]?.sideSegments ?? [];
+    assert.equal(segs.length, 2);
+    assert.equal(segs[0]?.exerciseName, "Side Plank");
+    assert.equal(segs[0]?.sideLabel, "L");
     assert.equal(segs[1]?.exerciseName, "Side Plank");
-    assert.equal(segs[1]?.sideLabel, "L");
-    assert.equal(segs[2]?.exerciseName, "Side Plank");
-    assert.equal(segs[2]?.sideLabel, "R");
+    assert.equal(segs[1]?.sideLabel, "R");
 
     // Reordering keeps side_mode / side_labels strictly on the moved exercise
     const reordered = reorderBlockExercises(multiBlock, 1, 0);
@@ -525,5 +533,98 @@ describe("Unilateral/contralateral R/L interval splitting", () => {
     };
     assert.equal(computeBlockDurationSec(p2Circuit), 120); // 100 + 20 in-block rest
     assert.equal(computeBlockDurationSec(toggleBlockItemSideSplit(p2Circuit, 0, true)), 165); // 100 + 45 extra side + 20 in-block rest
+  });
+
+  it("progresses LIST blocks per exercise+set, checks off immediately, and waits for both R/L sides", () => {
+    const listWorkout: Workout = {
+      id: "w-list-prog",
+      name: "Prep List",
+      category: "Mobility/Isometric",
+      blocks: [
+        {
+          id: "ex-cat-cow",
+          blockType: "list",
+          exercise: "Cat-Cow",
+          percent: null,
+          effort: "MP",
+          effortMode: "MP",
+          sets: [
+            { reps: 1, weight: null, weightSource: null, done: false, interval: 20, intervalSec: 20, workSeconds: 0 },
+            { reps: 1, weight: null, weightSource: null, done: false, interval: 20, intervalSec: 20, workSeconds: 0 },
+          ],
+          subExercises: [
+            {
+              id: "ex-bird-dog",
+              exercise: "Bird Dog",
+              isUnilateral: true,
+              side_mode: "per_side",
+              side_labels: ["R", "L"],
+              percent: null,
+              effort: "MP",
+              effortMode: "MP",
+              sets: [
+                { reps: 1, weight: null, weightSource: null, done: false, interval: 15, intervalSec: 15, workSeconds: 0 },
+                { reps: 1, weight: null, weightSource: null, done: false, interval: 15, intervalSec: 15, workSeconds: 0 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const steps = sessionSteps(listWorkout);
+    assert.equal(steps.length, 4);
+    assert.deepEqual(
+      steps.map((s) => ({ id: s.exerciseId, set: s.setIndex, segs: s.sideSegments?.length ?? 0 })),
+      [
+        { id: "ex-cat-cow", set: 0, segs: 0 },
+        { id: "ex-cat-cow", set: 1, segs: 0 },
+        { id: "ex-bird-dog", set: 0, segs: 2 },
+        { id: "ex-bird-dog", set: 1, segs: 2 },
+      ],
+    );
+
+    // Finish Cat-Cow Set 1 -> only Cat-Cow Set 1 checked off
+    let state = startTimer(0, 0);
+    const r0 = advanceSideSubStepOrStep(state, steps, 20_000);
+    assert.equal(r0.advancedSubStep, false);
+    assert.ok(r0.completedStep);
+    let w = applyCompletedStepToWorkout(listWorkout, r0.completedStep, undefined);
+    state = r0.state;
+    assert.equal(w.blocks[0]?.sets[0]?.done, true);
+    assert.equal(w.blocks[0]?.sets[1]?.done, false);
+    assert.equal(w.blocks[0]?.subExercises?.[0]?.sets[0]?.done, false);
+    assert.equal(firstIncompleteStepIndex(w), 1);
+
+    // Finish Cat-Cow Set 2 via timer expiry -> advances to Bird Dog Set 1
+    const t1 = tickSessionTimer(state, steps, 40_000);
+    assert.equal(t1.expired.length, 1);
+    w = applyCompletedStepToWorkout(w, t1.expired[0]!, undefined);
+    state = t1.state;
+    assert.equal(w.blocks[0]?.sets[1]?.done, true);
+    assert.equal(w.blocks[0]?.subExercises?.[0]?.sets[0]?.done, false);
+    assert.equal(state.cursor, 2);
+    assert.equal(firstIncompleteStepIndex(w), 2);
+
+    // Bird Dog Set 1 Side A -> Next advances to Side B WITHOUT checking off Set 1
+    const bdSideA = advanceSideSubStepOrStep(state, steps, 45_000);
+    assert.equal(bdSideA.advancedSubStep, true);
+    assert.equal(bdSideA.completedStep, null);
+    assert.equal(bdSideA.state.cursor, 2);
+    assert.equal(w.blocks[0]?.subExercises?.[0]?.sets[0]?.done, false);
+
+    // Bird Dog Set 1 Side B -> Next checks off ONLY Bird Dog Set 1 and advances to Set 2
+    const bdSideB = advanceSideSubStepOrStep(bdSideA.state, steps, 60_000);
+    assert.equal(bdSideB.advancedSubStep, false);
+    assert.ok(bdSideB.completedStep);
+    w = applyCompletedStepToWorkout(w, bdSideB.completedStep, undefined);
+    assert.equal(w.blocks[0]?.subExercises?.[0]?.sets[0]?.done, true);
+    assert.equal(w.blocks[0]?.subExercises?.[0]?.sets[1]?.done, false);
+    assert.equal(bdSideB.state.cursor, 3);
+    assert.equal(firstIncompleteStepIndex(w), 3);
+
+    // Total duration stays consistent with single-source duration math (20+20+30+30 = 100s)
+    assert.equal(computeWorkoutDurationSec(listWorkout), 100);
+    assert.equal(steps.reduce((sum, s) => sum + s.baseSeconds, 0), 100);
   });
 });
