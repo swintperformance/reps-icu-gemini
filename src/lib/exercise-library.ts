@@ -10,6 +10,22 @@ export const EXERCISE_CATEGORIES = [
 
 export type ExerciseCategory = (typeof EXERCISE_CATEGORIES)[number];
 
+export const EXERCISE_CATALOG_VERSION = "v7";
+
+export const V7_EXERCISE_CATEGORIES = [
+  "Warm-Up - Soft Tissue",
+  "Warm-Up - Dynamic",
+  "Warm-Up - Shoulder",
+  "Mobility - Stretching",
+  "Mobility - Thoracic",
+  "Mobility - Core/Hip",
+  "Core - Lateral",
+  "Core - Anterior",
+  "Core - Stability",
+] as const;
+
+export type V7ExerciseCategory = (typeof V7_EXERCISE_CATEGORIES)[number];
+
 export const DEFAULT_EFFORT_OPTIONS = [
   "Max Effort (ME)",
   "Repetition Effort (RE)",
@@ -67,10 +83,18 @@ export function normalizeCoachAttributeTokens(raw: unknown): CoachExerciseAttrib
 }
 
 export function deriveBankFallbackAttributes(
-  exercise: Pick<Exercise, "defaultEffort" | "loadBasis" | "requiresWeight" | "defaultLoadType">,
+  exercise: Pick<
+    Exercise,
+    "defaultEffort" | "loadBasis" | "requiresWeight" | "defaultLoadType" | "defaultTrackingMode"
+  >,
 ): CoachExerciseAttributeToken[] {
   const { effortMode } = effortLabelToMode(exercise.defaultEffort);
-  if (effortMode === "MP") return ["interval"];
+  if (
+    effortMode === "MP" ||
+    exercise.defaultTrackingMode?.trim().toLowerCase() === "interval"
+  ) {
+    return ["interval"];
+  }
   if (exercise.loadBasis === "1rm") return ["pct_1rm", "reps"];
   if (exercise.loadBasis === "time_only" || exercise.defaultEffort === "Isometric / Mobility") {
     return ["distance_or_time"];
@@ -78,7 +102,7 @@ export function deriveBankFallbackAttributes(
   const rawLoadType = exercise.defaultLoadType?.trim().toLowerCase();
   if (
     exercise.requiresWeight === true ||
-    exercise.loadBasis === "external_only" ||
+    (exercise.requiresWeight !== false && exercise.loadBasis === "external_only") ||
     (rawLoadType && rawLoadType !== "none")
   ) {
     return ["weight", "reps"];
@@ -89,7 +113,12 @@ export function deriveBankFallbackAttributes(
 export function resolveEffectiveDefaultAttributes(
   exercise: Pick<
     Exercise,
-    "defaultAttributes" | "defaultEffort" | "loadBasis" | "requiresWeight" | "defaultLoadType"
+    | "defaultAttributes"
+    | "defaultEffort"
+    | "loadBasis"
+    | "requiresWeight"
+    | "defaultLoadType"
+    | "defaultTrackingMode"
   >,
   coachOverride?: { default_attributes?: CoachExerciseAttributeToken[] | null } | CoachExerciseAttributeToken[] | null,
 ): CoachExerciseAttributeToken[] {
@@ -160,9 +189,13 @@ export type Exercise = {
   coachId?: string | null;
   name: string;
   category: ExerciseCategory;
+  subCategory?: string | null;
+  catalogVersion?: string | null;
   isStock: boolean;
   videoUrl?: string;
+  youtubeUrl?: string;
   previewGifUrl?: string;
+  gifUrl?: string;
   description?: string;
   defaultEffort: DefaultEffortLabel;
   loadBasis: ExerciseLoadBasis;
@@ -171,6 +204,8 @@ export type Exercise = {
   defaultTrackingMode?: string | null;
   defaultReps?: string | null;
   defaultRestSeconds?: number | null;
+  defaultWorkSeconds?: number | null;
+  defaultIntervalSeconds?: number | null;
   implementCount: 1 | 2;
   repMultiplier?: number;
   baseIntensity?: number | null;
@@ -279,7 +314,8 @@ export const EXERCISE_TIER_PRESETS: ExerciseTierPreset[] = [
   },
 ];
 
-export const EXERCISE_LIBRARY_STORAGE_KEY = "reps_icu_exercise_library_v1";
+export const LEGACY_EXERCISE_LIBRARY_STORAGE_KEYS = ["reps_icu_exercise_library_v1"] as const;
+export const EXERCISE_LIBRARY_STORAGE_KEY = "reps_icu_exercise_library_v7";
 
 export type PersistedExerciseLibrary = {
   stockOverrides: Record<string, Exercise>;
@@ -405,7 +441,12 @@ export function exerciseRequiresWeight(
   if (saved?.requiresWeight === true) return true;
   const rawLoadType = saved?.defaultLoadType?.trim().toLowerCase();
   if (rawLoadType && rawLoadType !== "none") return true;
-  if (saved?.loadBasis === "1rm" || saved?.loadBasis === "external_only") return true;
+  if (
+    saved?.requiresWeight !== false &&
+    (saved?.loadBasis === "1rm" || saved?.loadBasis === "external_only")
+  ) {
+    return true;
+  }
   if (item?.percent !== null && item?.percent !== undefined) return true;
   if (
     item?.sets?.some(
@@ -415,6 +456,45 @@ export function exerciseRequiresWeight(
     return true;
   }
   return false;
+}
+
+export function resolveDefaultMpWorkSeconds(
+  saved?: Pick<Exercise, "defaultWorkSeconds"> | null,
+  fallbackWork = 30,
+): number {
+  if (
+    saved?.defaultWorkSeconds !== undefined &&
+    saved.defaultWorkSeconds !== null &&
+    Number.isFinite(saved.defaultWorkSeconds) &&
+    saved.defaultWorkSeconds > 0
+  ) {
+    return Math.round(saved.defaultWorkSeconds);
+  }
+  return fallbackWork;
+}
+
+export function resolveDefaultMpIntervalSeconds(
+  saved?: Pick<Exercise, "defaultIntervalSeconds" | "defaultWorkSeconds" | "defaultRestSeconds"> | null,
+  fallbackWork = 30,
+  fallbackRest = 15,
+): number {
+  if (
+    saved?.defaultIntervalSeconds !== undefined &&
+    saved.defaultIntervalSeconds !== null &&
+    Number.isFinite(saved.defaultIntervalSeconds) &&
+    saved.defaultIntervalSeconds > 0
+  ) {
+    return Math.round(saved.defaultIntervalSeconds);
+  }
+  const work = resolveDefaultMpWorkSeconds(saved, fallbackWork);
+  const rest =
+    saved?.defaultRestSeconds !== undefined &&
+    saved.defaultRestSeconds !== null &&
+    Number.isFinite(saved.defaultRestSeconds) &&
+    saved.defaultRestSeconds >= 0
+      ? Math.round(saved.defaultRestSeconds)
+      : fallbackRest;
+  return work + rest;
 }
 
 export function loadBasisLabel(loadBasis: ExerciseLoadBasis): string {
@@ -1332,6 +1412,19 @@ export function loadPersistedExerciseLibrary(
     };
   } catch {
     return null;
+  }
+}
+
+export function clearLegacyExerciseCatalogCache(): void {
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+    return;
+  }
+  try {
+    for (const key of LEGACY_EXERCISE_LIBRARY_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota or private browsing errors cleanly
   }
 }
 

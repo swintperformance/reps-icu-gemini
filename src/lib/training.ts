@@ -14,13 +14,17 @@ import {
 export {
   COACH_EXERCISE_ATTRIBUTE_LABELS,
   COACH_EXERCISE_ATTRIBUTE_TOKENS,
+  EXERCISE_CATALOG_VERSION,
   EXERCISE_CATEGORIES,
   DEFAULT_EFFORT_OPTIONS,
   EXERCISE_LOAD_BASIS_OPTIONS,
   EXERCISE_TIER_PRESETS,
   EXERCISE_LIBRARY_STORAGE_KEY,
+  LEGACY_EXERCISE_LIBRARY_STORAGE_KEYS,
   STOCK_EXERCISES,
+  V7_EXERCISE_CATEGORIES,
   builderAttrsToCoachTokens,
+  clearLegacyExerciseCatalogCache,
   coachTokensToBuilderAttrs,
   compactEffortBadge,
   createCustomExerciseRecord,
@@ -38,6 +42,8 @@ export {
   modeToDefaultEffort,
   normalizeCoachAttributeTokens,
   removeCustomExerciseFromLibrary,
+  resolveDefaultMpIntervalSeconds,
+  resolveDefaultMpWorkSeconds,
   resolveEffectiveDefaultAttributes,
   resolveExerciseFStruct,
   savePersistedExerciseLibrary,
@@ -53,6 +59,7 @@ export {
   type ExerciseLoadBasis,
   type ExerciseTierPreset,
   type PersistedExerciseLibrary,
+  type V7ExerciseCategory,
 } from "./exercise-library";
 
 export const BLOCK_LENGTH_OPTIONS = [3, 4, 5, 6] as const;

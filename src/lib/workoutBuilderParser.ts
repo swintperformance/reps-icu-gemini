@@ -20,6 +20,7 @@ import {
   isSetRirManual,
   normalizeExercise,
   resolveAutoProjectedRir,
+  resolveDefaultMpIntervalSeconds,
   resolveEffectiveDefaultAttributes,
   type Athlete,
   type Block,
@@ -1364,8 +1365,11 @@ export function swapExerciseInBlock(
         : meta.effortMode;
 
   const fallbackReps = meta.effortMode === "DE" ? 5 : 8;
-  const defaultMpInterval =
-    DEFAULT_MP_WORK_SECONDS + (saved?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS);
+  const defaultMpInterval = resolveDefaultMpIntervalSeconds(
+    saved,
+    DEFAULT_MP_WORK_SECONDS,
+    DEFAULT_MP_REST_SECONDS,
+  );
   const nextSets: TrainingSet[] = target.sets.map((s, sIdx) => {
     const baseSet: TrainingSet = {
       reps: s.reps,
@@ -1817,8 +1821,11 @@ export function applyEffortPresetToBlockItem(
     if (preset === "movement") {
       const savedExercise = findExerciseInLibrary(library, target.exercise);
       const attributes: ExerciseAttributeKey[] = ["interval"];
-      const defaultMpInterval =
-        DEFAULT_MP_WORK_SECONDS + (savedExercise?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS);
+      const defaultMpInterval = resolveDefaultMpIntervalSeconds(
+        savedExercise,
+        DEFAULT_MP_WORK_SECONDS,
+        DEFAULT_MP_REST_SECONDS,
+      );
       const nextSets: TrainingSet[] = current.sets.map((s) => {
         const {
           percent: _p,

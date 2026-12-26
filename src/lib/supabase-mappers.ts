@@ -26,6 +26,8 @@ import {
 export interface SupabaseExerciseRow {
   id: string;
   coach_id: string | null;
+  is_stock?: boolean | null;
+  catalog_version?: string | null;
   name: string;
   category?: string | null;
   e_tier: number | string;
@@ -44,9 +46,13 @@ export interface SupabaseExerciseRow {
   default_tracking_mode?: string | null;
   default_reps?: string | null;
   default_rest_seconds?: number | string | null;
+  default_work_seconds?: number | string | null;
+  default_interval_seconds?: number | string | null;
   description?: string | null;
   preview_gif_url?: string | null;
+  gif_url?: string | null;
   video_url?: string | null;
+  youtube_url?: string | null;
   default_attributes?: string[] | null;
 }
 
@@ -154,7 +160,16 @@ function normalizeCategory(raw: string | null | undefined, fallback: ExerciseCat
     return "Power/Plyo";
   }
   if (lower.includes("core") || lower.includes("trunk") || lower.includes("ab")) return "Core";
-  if (lower.includes("mob") || lower.includes("iso") || lower.includes("prep") || lower.includes("stretch")) {
+  if (
+    lower.includes("mob") ||
+    lower.includes("iso") ||
+    lower.includes("prep") ||
+    lower.includes("stretch") ||
+    lower.includes("warm-up") ||
+    lower.includes("warmup") ||
+    lower.includes("thoracic") ||
+    lower.includes("shoulder")
+  ) {
     return "Mobility/Isometric";
   }
   return fallback;
@@ -233,11 +248,19 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
   const baseIntensity = toFiniteNumber(row.base_intensity);
   const plyoRating = toFiniteNumber(row.default_plyo_rating) ?? defaults.plyoRating;
   const defaultRestSeconds = toFiniteNumber(row.default_rest_seconds);
+  const defaultWorkSeconds = toFiniteNumber(row.default_work_seconds);
+  const defaultIntervalSeconds = toFiniteNumber(row.default_interval_seconds);
   const implementCount: 1 | 2 =
     row.implement_count === 2 ? 2 : row.implement_count === 1 ? 1 : defaults.implementCount;
-  const safeVideo = isSafeMediaUrl(row.video_url) ?? undefined;
-  const safeGif = isSafeMediaUrl(row.preview_gif_url) ?? undefined;
+  const safeVideo = isSafeMediaUrl(row.youtube_url) ?? isSafeMediaUrl(row.video_url) ?? undefined;
+  const safeGif = isSafeMediaUrl(row.gif_url) ?? isSafeMediaUrl(row.preview_gif_url) ?? undefined;
   const cleanDescription = row.description?.trim() || undefined;
+  const rawCategory = row.category?.trim() || null;
+  const catalogVersion = row.catalog_version?.trim() || null;
+  const isStock =
+    row.is_stock !== undefined && row.is_stock !== null
+      ? Boolean(row.is_stock)
+      : row.coach_id === null;
 
   const defaultAttributes = normalizeCoachAttributeTokens(row.default_attributes);
 
@@ -246,7 +269,9 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
     coachId: row.coach_id,
     name: row.name,
     category: normalizeCategory(row.category, defaults.category),
-    isStock: row.coach_id === null,
+    ...(rawCategory ? { subCategory: rawCategory } : {}),
+    ...(catalogVersion ? { catalogVersion } : {}),
+    isStock,
     defaultEffort: modeToDefaultEffort(effortMode, isPrep),
     loadBasis: normalizeLoadBasis(row.default_load_type, defaults.loadBasis),
     ...(row.requires_weight !== undefined && row.requires_weight !== null
@@ -256,6 +281,8 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
     defaultTrackingMode: row.default_tracking_mode ?? null,
     defaultReps: row.default_reps ?? null,
     defaultRestSeconds,
+    defaultWorkSeconds,
+    defaultIntervalSeconds,
     implementCount,
     repMultiplier,
     baseIntensity,
@@ -267,18 +294,20 @@ export function mapSupabaseExerciseRow(row: SupabaseExerciseRow): Exercise {
     bodyweightFactor: fBw,
     ...(deSub ? { deSubType: deSub } : {}),
     ...(cleanDescription ? { description: cleanDescription } : {}),
-    ...(safeGif ? { previewGifUrl: safeGif } : {}),
-    ...(safeVideo ? { videoUrl: safeVideo } : {}),
+    ...(safeGif ? { previewGifUrl: safeGif, gifUrl: safeGif } : {}),
+    ...(safeVideo ? { videoUrl: safeVideo, youtubeUrl: safeVideo } : {}),
     ...(defaultAttributes ? { defaultAttributes } : {}),
   };
 }
 
 export function mapExerciseToSupabasePayload(ex: Exercise, coachId: string) {
   const { effortMode } = effortLabelToMode(ex.defaultEffort);
+  const safeGif = isSafeMediaUrl(ex.gifUrl) ?? isSafeMediaUrl(ex.previewGifUrl) ?? null;
+  const safeVideo = isSafeMediaUrl(ex.youtubeUrl) ?? isSafeMediaUrl(ex.videoUrl) ?? null;
   return {
     coach_id: coachId,
     name: ex.name.trim(),
-    category: ex.category,
+    category: ex.subCategory?.trim() || ex.category,
     e_tier: ex.eTier,
     m_tier: ex.mTier,
     f_struct: ex.fStruct ?? ex.eTier,
@@ -292,11 +321,16 @@ export function mapExerciseToSupabasePayload(ex: Exercise, coachId: string) {
     default_plyo_rating: ex.plyoRating ?? null,
     ...(ex.requiresWeight !== undefined ? { requires_weight: Boolean(ex.requiresWeight) } : {}),
     default_load_type: ex.defaultLoadType ?? ex.loadBasis,
+    default_tracking_mode: ex.defaultTrackingMode ?? null,
     default_reps: ex.defaultReps ?? null,
     default_rest_seconds: ex.defaultRestSeconds ?? null,
+    default_work_seconds: ex.defaultWorkSeconds ?? null,
+    default_interval_seconds: ex.defaultIntervalSeconds ?? null,
     description: ex.description?.trim() || null,
-    preview_gif_url: isSafeMediaUrl(ex.previewGifUrl) ?? null,
-    video_url: isSafeMediaUrl(ex.videoUrl) ?? null,
+    preview_gif_url: safeGif,
+    gif_url: safeGif,
+    video_url: safeVideo,
+    youtube_url: safeVideo,
     updated_at: new Date().toISOString(),
   };
 }

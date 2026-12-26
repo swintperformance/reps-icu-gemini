@@ -72,6 +72,8 @@ import {
   removeBlockItemSet,
   reorderBlockExercises,
   reorderBlocks,
+  resolveDefaultMpIntervalSeconds,
+  resolveDefaultMpWorkSeconds,
   setBlockType,
   resolveAutoProjectedRir,
   resolveEffectiveDefaultAttributes,
@@ -245,21 +247,27 @@ export function buildExerciseEntryDefaults(
       : meta.effortMode === "DE"
         ? 5
         : 8;
+  const isIntervalDefault =
+    saved?.defaultTrackingMode?.trim().toLowerCase() === "interval";
   const useInterval =
-    resolvedBuilderAttrs.includes("interval") || (!hasExplicitDefaultAttrs && isMP);
+    resolvedBuilderAttrs.includes("interval") ||
+    (!hasExplicitDefaultAttrs && (isMP || isIntervalDefault));
   const useRest = resolvedBuilderAttrs.includes("restInterval");
+  const mpWorkDefault = resolveDefaultMpWorkSeconds(saved, DEFAULT_MP_WORK_SECONDS);
   const mpIntervalSec = useInterval
-    ? DEFAULT_MP_WORK_SECONDS + (saved?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS)
+    ? resolveDefaultMpIntervalSeconds(saved, DEFAULT_MP_WORK_SECONDS, DEFAULT_MP_REST_SECONDS)
     : 0;
   const starterWorkSeconds =
     hasExplicitDefaultAttrs
       ? resolvedBuilderAttrs.includes("time")
-        ? DEFAULT_MP_WORK_SECONDS
+        ? mpWorkDefault
         : 0
-      : isMP
+      : isMP || isIntervalDefault
         ? 0
         : isTime
-          ? 20
+          ? mpWorkDefault > 0 && saved?.defaultWorkSeconds
+            ? mpWorkDefault
+            : 20
           : 0;
   const starterRestIntervalSec = useRest
     ? (saved?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS)
@@ -283,7 +291,7 @@ export function buildExerciseEntryDefaults(
 
   const effectiveAttributes: ExerciseAttributeKey[] | undefined = hasExplicitDefaultAttrs
     ? (resolvedBuilderAttrs as ExerciseAttributeKey[])
-    : isMP
+    : isMP || isIntervalDefault
       ? (["interval"] as ExerciseAttributeKey[])
       : undefined;
 
@@ -1331,8 +1339,11 @@ function ExerciseCardRow({
       nextPercent = null;
       nextLoadKind = "time";
       setShowMpAdvanced(false);
-      const defaultMpInterval =
-        DEFAULT_MP_WORK_SECONDS + (savedExercise?.defaultRestSeconds ?? DEFAULT_MP_REST_SECONDS);
+      const defaultMpInterval = resolveDefaultMpIntervalSeconds(
+        savedExercise,
+        DEFAULT_MP_WORK_SECONDS,
+        DEFAULT_MP_REST_SECONDS,
+      );
       nextSets = item.sets.map((s) => {
         const {
           percent: _p,

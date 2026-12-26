@@ -24,6 +24,7 @@ import {
   SAVED_BLOCKS_STORAGE_KEY,
   assignProgram,
   assignSavedWorkout,
+  clearLegacyExerciseCatalogCache,
   cloneWorkout,
   createCustomExerciseRecord,
   duplicateSavedBlockTemplate,
@@ -125,6 +126,7 @@ function useTrainingState() {
       return;
     }
     const seq = ++loadSeqRef.current;
+    clearLegacyExerciseCatalogCache();
     setLoading(true);
     try {
       const data = await loadSupabaseWorkspace({
@@ -169,6 +171,7 @@ function useTrainingState() {
       setLoading(false);
       return;
     }
+    clearLegacyExerciseCatalogCache();
     const persistedBlocks = loadPersistedSavedBlocks(savedBlocksStorageKey);
     setSavedBlocks(persistedBlocks ?? []);
     void refreshWorkspace();

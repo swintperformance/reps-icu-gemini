@@ -7,6 +7,7 @@ import {
   COACH_EXERCISE_ATTRIBUTE_LABELS,
   COACH_EXERCISE_ATTRIBUTE_TOKENS,
   EXERCISE_CATEGORIES,
+  V7_EXERCISE_CATEGORIES,
   compactEffortBadge,
   effortLabelToMode,
   isSafeMediaUrl,
@@ -17,6 +18,7 @@ import {
   type CoachExerciseAttributeToken,
   type Exercise,
   type ExerciseCategory,
+  type V7ExerciseCategory,
 } from "@/lib/exercise-library";
 
 export type SourceFilter = "all" | "stock" | "custom";
@@ -50,12 +52,16 @@ export function ExerciseLibraryView({
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [effortFilter, setEffortFilter] = useState<EffortFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<ExerciseCategory | "all">("all");
+  const [subCategoryFilter, setSubCategoryFilter] = useState<V7ExerciseCategory | "all">("all");
   const [videoModal, setVideoModal] = useState<{ name: string; url: string } | null>(null);
   const [brokenGifs, setBrokenGifs] = useState<Record<string, boolean>>({});
 
   const stockCount = useMemo(() => exercises.filter((e) => e.isStock).length, [exercises]);
   const overrideCount = useMemo(
-    () => exercises.filter((e) => Boolean(coachExerciseDefaults[e.id]?.length)).length,
+    () =>
+      exercises.filter(
+        (e) => !e.isStock || Boolean(coachExerciseDefaults[e.id]?.length),
+      ).length,
     [exercises, coachExerciseDefaults],
   );
 
@@ -63,7 +69,9 @@ export function ExerciseLibraryView({
     const q = searchQuery.trim().toLowerCase();
     return exercises.filter((ex) => {
       if (sourceFilter === "stock" && !ex.isStock) return false;
-      if (sourceFilter === "custom" && !coachExerciseDefaults[ex.id]?.length) return false;
+      if (sourceFilter === "custom" && ex.isStock && !coachExerciseDefaults[ex.id]?.length) {
+        return false;
+      }
       if (
         effortFilter !== "all" &&
         effortLabelToMode(ex.defaultEffort).effortMode !== effortFilter
@@ -71,6 +79,12 @@ export function ExerciseLibraryView({
         return false;
       }
       if (categoryFilter !== "all" && ex.category !== categoryFilter) return false;
+      if (
+        subCategoryFilter !== "all" &&
+        (ex.subCategory?.trim().toLowerCase() ?? "") !== subCategoryFilter.toLowerCase()
+      ) {
+        return false;
+      }
       if (!q) return true;
       const effectiveAttrs = resolveEffectiveDefaultAttributes(ex, coachExerciseDefaults[ex.id]);
       const attrMatch = effectiveAttrs.some((token) =>
@@ -79,13 +93,22 @@ export function ExerciseLibraryView({
       return (
         ex.name.toLowerCase().includes(q) ||
         ex.category.toLowerCase().includes(q) ||
+        (ex.subCategory?.toLowerCase().includes(q) ?? false) ||
         ex.defaultEffort.toLowerCase().includes(q) ||
         compactEffortBadge(ex.defaultEffort).toLowerCase().includes(q) ||
         loadBasisLabel(ex.loadBasis).toLowerCase().includes(q) ||
         attrMatch
       );
     });
-  }, [exercises, coachExerciseDefaults, searchQuery, sourceFilter, effortFilter, categoryFilter]);
+  }, [
+    exercises,
+    coachExerciseDefaults,
+    searchQuery,
+    sourceFilter,
+    effortFilter,
+    categoryFilter,
+    subCategoryFilter,
+  ]);
 
   const activeEditorExercise = editorTarget && editorTarget !== "new" ? editorTarget : null;
 
@@ -197,6 +220,32 @@ export function ExerciseLibraryView({
               </button>
             ))}
           </div>
+
+          <div
+            className="exlib-filter-row flex-wrap"
+            role="group"
+            aria-label="v7 exercise sub-category filter"
+          >
+            <button
+              type="button"
+              aria-pressed={subCategoryFilter === "all"}
+              className={`coach-selector-btn ${subCategoryFilter === "all" ? "active" : ""}`}
+              onClick={() => setSubCategoryFilter("all")}
+            >
+              All sub-categories
+            </button>
+            {V7_EXERCISE_CATEGORIES.map((subCat) => (
+              <button
+                key={subCat}
+                type="button"
+                aria-pressed={subCategoryFilter === subCat}
+                className={`coach-selector-btn ${subCategoryFilter === subCat ? "active" : ""}`}
+                onClick={() => setSubCategoryFilter(subCat)}
+              >
+                {subCat}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -231,7 +280,7 @@ export function ExerciseLibraryView({
                     <td data-label="Movement">
                       <div className="exlib-name-cell flex items-center gap-2.5">
                         {(() => {
-                          const gifUrl = isSafeMediaUrl(ex.previewGifUrl);
+                          const gifUrl = isSafeMediaUrl(ex.gifUrl ?? ex.previewGifUrl);
                           if (!gifUrl || brokenGifs[gifUrl]) return null;
                           return (
                             <img
@@ -248,31 +297,35 @@ export function ExerciseLibraryView({
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 min-w-0">
                             <strong className="truncate">{ex.name}</strong>
-                            {isSafeMediaUrl(ex.videoUrl) && (
-                              <button
-                                type="button"
-                                className="exlib-video-link"
-                                title={`Watch reference video for ${ex.name}`}
-                                aria-label={`Watch reference video for ${ex.name}`}
-                                onClick={() =>
-                                  setVideoModal({
-                                    name: ex.name,
-                                    url: isSafeMediaUrl(ex.videoUrl)!,
-                                  })
-                                }
-                              >
-                                <Play size={12} />
-                              </button>
-                            )}
+                            {(() => {
+                              const safeVideo = isSafeMediaUrl(ex.youtubeUrl ?? ex.videoUrl);
+                              if (!safeVideo) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  className="exlib-video-link"
+                                  title={`Watch reference video for ${ex.name}`}
+                                  aria-label={`Watch reference video for ${ex.name}`}
+                                  onClick={() =>
+                                    setVideoModal({
+                                      name: ex.name,
+                                      url: safeVideo,
+                                    })
+                                  }
+                                >
+                                  <Play size={12} />
+                                </button>
+                              );
+                            })()}
                           </div>
                           <span className={`exlib-origin-tag ${ex.isStock ? "stock" : "custom"}`}>
-                            {ex.isStock ? "Global bank" : "Bank"}
+                            {ex.isStock ? "Global bank" : "Custom"}
                           </span>
                         </div>
                       </div>
                     </td>
                     <td data-label="Category" className="exlib-muted-cell">
-                      {ex.category}
+                      {ex.subCategory || ex.category}
                     </td>
                     <td data-label="Default effort">
                       <div className="exlib-effort-cell">
@@ -280,7 +333,7 @@ export function ExerciseLibraryView({
                           <span
                             className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wide uppercase ${
                               effortLabelToMode(ex.defaultEffort).effortMode === "MP"
-                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                                ? "bg-orange-500/20 text-orange-300 border border-orange-500/40"
                                 : effortLabelToMode(ex.defaultEffort).effortMode === "ME"
                                   ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
                                   : effortLabelToMode(ex.defaultEffort).effortMode === "DE"
@@ -602,10 +655,33 @@ export function ExerciseEditorModal({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              <ReadOnlyMetric label="Category" value={value.category} />
+              <ReadOnlyMetric label="Category" value={value.subCategory || value.category} />
+              {value.catalogVersion && (
+                <ReadOnlyMetric label="Catalog Version" value={value.catalogVersion} />
+              )}
               <ReadOnlyMetric label="Default Effort Mode" value={defaultEffortDisplay} />
               <ReadOnlyMetric label="Default Load Type" value={defaultLoadTypeDisplay} />
               <ReadOnlyMetric label="Default Tracking Mode" value={defaultTrackingModeDisplay} />
+              <ReadOnlyMetric
+                label="Requires Weight"
+                value={value.requiresWeight === undefined ? "Auto" : value.requiresWeight ? "Yes" : "No"}
+              />
+              {value.defaultReps && (
+                <ReadOnlyMetric label="Default Reps" value={value.defaultReps} />
+              )}
+              {value.defaultWorkSeconds !== null && value.defaultWorkSeconds !== undefined && (
+                <ReadOnlyMetric label="Default Work Sec" value={`${value.defaultWorkSeconds}s`} />
+              )}
+              {value.defaultIntervalSeconds !== null &&
+                value.defaultIntervalSeconds !== undefined && (
+                  <ReadOnlyMetric
+                    label="Default Interval Sec"
+                    value={`${value.defaultIntervalSeconds}s`}
+                  />
+                )}
+              {value.defaultRestSeconds !== null && value.defaultRestSeconds !== undefined && (
+                <ReadOnlyMetric label="Default Rest Sec" value={`${value.defaultRestSeconds}s`} />
+              )}
               <ReadOnlyMetric label="Load Basis" value={loadBasisLabel(value.loadBasis)} />
               <ReadOnlyMetric label="E-Tier" value={value.eTier.toFixed(2)} />
               <ReadOnlyMetric label="M-Tier" value={value.mTier.toFixed(2)} />

@@ -24,7 +24,11 @@ import {
   type SupabaseScheduledWorkoutRow,
   type SupabaseWorkoutLibraryRow,
 } from "./supabase-mappers";
-import { normalizeCoachAttributeTokens, type CoachExerciseAttributeToken } from "./exercise-library";
+import {
+  EXERCISE_CATALOG_VERSION,
+  normalizeCoachAttributeTokens,
+  type CoachExerciseAttributeToken,
+} from "./exercise-library";
 import {
   normalizeBlocksForSave,
   type Athlete,
@@ -82,7 +86,7 @@ export async function loadSupabaseWorkspace(params: {
       .select("athlete_id, bodyweight, unit, recorded_at")
       .order("recorded_at", { ascending: false })
       .limit(200),
-    restTable("exercises").select("*").order("name", { ascending: true }),
+    fetchCatalogExercisesFromSupabase(),
     isCoachCapable
       ? supabase
           .from("program_templates")
@@ -226,6 +230,78 @@ function isMissingColumnError(rawError: unknown): boolean {
     (msg.includes("could not find") && msg.includes("column")) ||
     (msg.includes("column") && msg.includes("does not exist"))
   );
+}
+
+export function mergeCatalogExerciseRows(
+  stockRows: readonly SupabaseExerciseRow[],
+  customRows: readonly SupabaseExerciseRow[],
+  catalogVersion: string = EXERCISE_CATALOG_VERSION,
+): SupabaseExerciseRow[] {
+  const byId = new Map<string, SupabaseExerciseRow>();
+  for (const row of stockRows) {
+    if (!row?.id) continue;
+    if (row.is_stock === false) continue;
+    if (row.catalog_version && row.catalog_version.trim() !== catalogVersion) continue;
+    byId.set(row.id, row);
+  }
+  for (const row of customRows) {
+    if (!row?.id) continue;
+    byId.set(row.id, row);
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+  );
+}
+
+export async function fetchCatalogExercisesFromSupabase(): Promise<{
+  data: SupabaseExerciseRow[];
+  error: unknown;
+}> {
+  const [stockRes, customRes] = await Promise.all([
+    restTable("exercises")
+      .select("*")
+      .eq("is_stock", true)
+      .eq("catalog_version", EXERCISE_CATALOG_VERSION)
+      .order("name", { ascending: true }),
+    restTable("exercises")
+      .select("*")
+      .eq("is_stock", false)
+      .order("name", { ascending: true }),
+  ]);
+
+  if (
+    (stockRes.error && isMissingColumnError(stockRes.error)) ||
+    (customRes.error && isMissingColumnError(customRes.error))
+  ) {
+    const fallbackRes = await restTable("exercises")
+      .select("*")
+      .order("name", { ascending: true });
+    return {
+      data: (fallbackRes.data ?? []) as unknown as SupabaseExerciseRow[],
+      error: fallbackRes.error,
+    };
+  }
+
+  if (stockRes.error) {
+    return { data: [], error: stockRes.error };
+  }
+  if (customRes.error) {
+    return {
+      data: mergeCatalogExerciseRows(
+        (stockRes.data ?? []) as unknown as SupabaseExerciseRow[],
+        [],
+      ),
+      error: customRes.error,
+    };
+  }
+
+  return {
+    data: mergeCatalogExerciseRows(
+      (stockRes.data ?? []) as unknown as SupabaseExerciseRow[],
+      (customRes.data ?? []) as unknown as SupabaseExerciseRow[],
+    ),
+    error: null,
+  };
 }
 
 export async function upsertCoachExerciseDefaultInSupabase(

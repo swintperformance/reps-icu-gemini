@@ -357,8 +357,12 @@ export function SessionBlocks({
                   const showSideBadge =
                     resolvedSideMode === "per_side" || resolvedSideMode === "alternating_split";
                   const sideLabels = showSideBadge ? resolveSideLabels(item) : null;
-                  const previewGif = isSafeMediaUrl(savedExercise?.previewGifUrl);
-                  const safeVideoUrl = isSafeMediaUrl(savedExercise?.videoUrl);
+                  const previewGif = isSafeMediaUrl(
+                    savedExercise?.gifUrl ?? savedExercise?.previewGifUrl,
+                  );
+                  const safeVideoUrl = isSafeMediaUrl(
+                    savedExercise?.youtubeUrl ?? savedExercise?.videoUrl,
+                  );
                   const showGif = Boolean(previewGif && !brokenGifs[previewGif]);
                   const implCount =
                     item.implementCount ??
