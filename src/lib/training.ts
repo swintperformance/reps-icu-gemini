@@ -219,6 +219,9 @@ export type SavedTimerSnapshot = {
   phaseElapsedMs: number;
   phasePausedMs: number;
   addedSeconds: number;
+  sessionAddedSeconds?: number;
+  segmentAddedSeconds?: Record<number, number>;
+  workAddedSeconds?: number;
   cursor: number;
 };
 export type Athlete = {

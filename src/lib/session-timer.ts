@@ -177,28 +177,75 @@ export function formatCountUpClock(seconds: number): string {
 export function getActiveSideSegment(
   sideSegments: TimerSegment[] | undefined,
   phaseElapsedSec: number,
-): { index: number; segment: TimerSegment; offsetSec: number; remainingSec: number } | null {
+  addedSeconds = 0,
+  segmentAddedSeconds?: Record<number, number>,
+): { index: number; segment: TimerSegment; offsetSec: number; remainingSec: number; effectiveSeconds: number } | null {
   if (!sideSegments || sideSegments.length === 0) return null;
+  const hasSegMap = Boolean(segmentAddedSeconds && Object.keys(segmentAddedSeconds).length > 0);
+  const safeAdded = Number.isFinite(addedSeconds) && addedSeconds > 0 ? addedSeconds : 0;
   let offset = 0;
   for (let i = 0; i < sideSegments.length; i++) {
     const seg = sideSegments[i]!;
-    if (phaseElapsedSec < offset + seg.seconds) {
+    const segAdded = hasSegMap
+      ? Math.max(0, segmentAddedSeconds?.[i] ?? 0)
+      : i === sideSegments.length - 1
+        ? safeAdded
+        : 0;
+    const effectiveSeconds = Math.max(0, seg.seconds + segAdded);
+    if (phaseElapsedSec < offset + effectiveSeconds) {
       return {
         index: i,
         segment: seg,
         offsetSec: offset,
-        remainingSec: Math.max(0, offset + seg.seconds - phaseElapsedSec),
+        remainingSec: Math.max(0, offset + effectiveSeconds - phaseElapsedSec),
+        effectiveSeconds,
       };
     }
-    offset += seg.seconds;
+    offset += effectiveSeconds;
   }
   const lastIdx = sideSegments.length - 1;
+  const lastSeg = sideSegments[lastIdx]!;
+  const lastAdded = hasSegMap
+    ? Math.max(0, segmentAddedSeconds?.[lastIdx] ?? 0)
+    : safeAdded;
+  const lastEffective = Math.max(0, lastSeg.seconds + lastAdded);
   return {
     index: lastIdx,
-    segment: sideSegments[lastIdx]!,
-    offsetSec: Math.max(0, offset - sideSegments[lastIdx]!.seconds),
+    segment: lastSeg,
+    offsetSec: Math.max(0, offset - lastEffective),
     remainingSec: 0,
+    effectiveSeconds: lastEffective,
   };
+}
+
+export function resolveEarlyScrollTargetId(
+  steps: readonly SessionStep[],
+  activeStepIndex: number,
+  activeSideInfo: { index: number; segment: TimerSegment } | null,
+): string | null {
+  const activeStep = steps[activeStepIndex];
+  if (!activeStep || activeStep.intervalKind === 'none' || activeStep.timerMode === 'off') {
+    return null;
+  }
+  const currentExerciseId =
+    activeSideInfo?.segment.exerciseId ?? activeStep.exerciseId ?? null;
+  const sideSegments = activeStep.sideSegments;
+  if (sideSegments && activeSideInfo && activeSideInfo.index < sideSegments.length - 1) {
+    const nextSeg = sideSegments[activeSideInfo.index + 1];
+    const nextSegExId = nextSeg?.exerciseId ?? activeStep.exerciseId ?? null;
+    if (!nextSegExId || (currentExerciseId && nextSegExId === currentExerciseId)) {
+      return null;
+    }
+    return nextSegExId;
+  }
+  const nextStep = steps[activeStepIndex + 1];
+  if (!nextStep) return null;
+  const nextExerciseId = nextStep.exerciseId ?? nextStep.sideSegments?.[0]?.exerciseId ?? null;
+  if (!nextExerciseId) return null;
+  if (currentExerciseId && nextExerciseId === currentExerciseId) {
+    return null;
+  }
+  return nextExerciseId;
 }
 function stepDurationSeconds(step: Pick<SessionStep, 'intervalKind' | 'timerMode' | 'baseSeconds' | 'workSeconds' | 'workIncludedInBase'>): number {
   if (step.intervalKind === 'block' || step.intervalKind === 'rest' || step.timerMode === 'work_rest' || step.workIncludedInBase) {
@@ -629,9 +676,32 @@ export type SessionTimerState = {
   pausedAt: number | null;
   phasePausedMs: number;
   addedSeconds: number;
+  sessionAddedSeconds?: number;
+  segmentAddedSeconds?: Record<number, number>;
+  workAddedSeconds?: number;
   cursor: number;
   endedAt: number | null;
 };
+
+export function computeSessionCountdown(
+  plannedSeconds: number,
+  state: Pick<SessionTimerState, 'sessionAddedSeconds'> | undefined,
+  elapsedTotalSec: number,
+): {
+  targetSeconds: number;
+  remainingSeconds: number;
+  overtimeSeconds: number;
+  isOvertime: boolean;
+} {
+  const safePlanned = Number.isFinite(plannedSeconds) && plannedSeconds > 0 ? plannedSeconds : 0;
+  const sessionAdded = Math.max(0, state?.sessionAddedSeconds ?? 0);
+  const targetSeconds = safePlanned + sessionAdded;
+  const rawDiff = targetSeconds - Math.max(0, elapsedTotalSec);
+  const remainingSeconds = Math.max(0, rawDiff);
+  const overtimeSeconds = Math.max(0, -rawDiff);
+  const isOvertime = targetSeconds > 0 && overtimeSeconds > 0;
+  return { targetSeconds, remainingSeconds, overtimeSeconds, isOvertime };
+}
 export function sessionSteps(workout: Workout): SessionStep[] {
   const steps: SessionStep[] = [];
   workout.blocks.forEach((block, blockIndex) => {
@@ -713,7 +783,16 @@ export function timerSegments(workout: Workout): TimerSegment[] {
   return buildIntervalQueue(workout);
 }
 export function startTimer(now: number, initialCursor = 0): SessionTimerState {
-  return { startedAt: now, phaseStartedAt: now, pausedAt: null, phasePausedMs: 0, addedSeconds: 0, cursor: initialCursor, endedAt: null };
+  return {
+    startedAt: now,
+    phaseStartedAt: now,
+    pausedAt: null,
+    phasePausedMs: 0,
+    addedSeconds: 0,
+    sessionAddedSeconds: 0,
+    cursor: initialCursor,
+    endedAt: null,
+  };
 }
 export function timerElapsed(state: SessionTimerState, now: number) {
   return { total: Math.max(0, ((state.endedAt ?? now) - state.startedAt) / 1000), phase: Math.max(0, ((state.pausedAt ?? state.endedAt ?? now) - state.phaseStartedAt - state.phasePausedMs) / 1000) };
@@ -732,11 +811,18 @@ export function snapshotSessionTimer(state: SessionTimerState, now: number): Sav
   const phaseEnd = state.pausedAt ?? effectiveEnd;
   const phaseElapsedMs = Math.max(0, phaseEnd - state.phaseStartedAt - state.phasePausedMs);
   const activePauseMs = state.pausedAt !== null ? Math.max(0, effectiveEnd - state.pausedAt) : 0;
+  const sessionAddedSeconds = Math.max(0, state.sessionAddedSeconds ?? 0);
+  const workAddedSeconds = Math.max(0, state.workAddedSeconds ?? 0);
   return {
     totalElapsedMs,
     phaseElapsedMs,
     phasePausedMs: Math.max(0, state.phasePausedMs + activePauseMs),
     addedSeconds: Math.max(0, state.addedSeconds),
+    ...(sessionAddedSeconds > 0 ? { sessionAddedSeconds } : {}),
+    ...(state.segmentAddedSeconds && Object.keys(state.segmentAddedSeconds).length > 0
+      ? { segmentAddedSeconds: { ...state.segmentAddedSeconds } }
+      : {}),
+    ...(workAddedSeconds > 0 ? { workAddedSeconds } : {}),
     cursor: state.cursor,
   };
 }
@@ -744,19 +830,66 @@ export function restoreSessionTimer(snapshot: SavedTimerSnapshot, now: number, p
   const totalElapsedMs = Math.max(0, snapshot.totalElapsedMs);
   const phaseElapsedMs = Math.max(0, snapshot.phaseElapsedMs);
   const phasePausedMs = Math.max(0, snapshot.phasePausedMs);
+  const sessionAddedSeconds = Math.max(0, snapshot.sessionAddedSeconds ?? 0);
+  const workAddedSeconds = Math.max(0, snapshot.workAddedSeconds ?? 0);
   return {
     startedAt: now - totalElapsedMs,
     phaseStartedAt: now - phaseElapsedMs - phasePausedMs,
     pausedAt: paused ? now : null,
     phasePausedMs,
     addedSeconds: Math.max(0, snapshot.addedSeconds),
+    sessionAddedSeconds,
+    ...(snapshot.segmentAddedSeconds && Object.keys(snapshot.segmentAddedSeconds).length > 0
+      ? { segmentAddedSeconds: { ...snapshot.segmentAddedSeconds } }
+      : {}),
+    ...(workAddedSeconds > 0 ? { workAddedSeconds } : {}),
     cursor: snapshot.cursor,
     endedAt: null,
   };
 }
-export function addIntervalSeconds(state: SessionTimerState, seconds = 30): SessionTimerState {
+export function addIntervalSeconds(
+  state: SessionTimerState,
+  seconds = 30,
+  options?: { step?: SessionStep | undefined; now?: number | undefined },
+): SessionTimerState {
   if (state.endedAt !== null || !Number.isFinite(seconds) || seconds <= 0) return state;
-  return { ...state, addedSeconds: state.addedSeconds + seconds };
+  const nextAdded = state.addedSeconds + seconds;
+  const nextSessionAdded = (state.sessionAddedSeconds ?? 0) + seconds;
+  const step = options?.step;
+  const now = options?.now;
+  let nextSegmentAdded = state.segmentAddedSeconds;
+  let nextWorkAdded = state.workAddedSeconds;
+
+  if (step && now !== undefined) {
+    const phaseElapsed = timerElapsed(state, now).phase;
+    if (step.sideSegments && step.sideSegments.length > 0) {
+      const active = getActiveSideSegment(
+        step.sideSegments,
+        phaseElapsed,
+        state.addedSeconds,
+        state.segmentAddedSeconds,
+      );
+      if (active) {
+        nextSegmentAdded = {
+          ...(state.segmentAddedSeconds ?? {}),
+          [active.index]: (state.segmentAddedSeconds?.[active.index] ?? 0) + seconds,
+        };
+      }
+    } else if (step.timerMode === 'work_rest' && step.workSeconds > 0) {
+      const effectiveWork = step.workSeconds + (state.workAddedSeconds ?? 0);
+      if (phaseElapsed < effectiveWork) {
+        nextWorkAdded = (state.workAddedSeconds ?? 0) + seconds;
+      }
+    }
+  }
+
+  return {
+    ...state,
+    addedSeconds: nextAdded,
+    sessionAddedSeconds: nextSessionAdded,
+    ...(nextSegmentAdded !== undefined ? { segmentAddedSeconds: nextSegmentAdded } : {}),
+    ...(nextWorkAdded !== undefined ? { workAddedSeconds: nextWorkAdded } : {}),
+  };
 }
 export function stepTargetSeconds(step: SessionStep | undefined, state: SessionTimerState): number {
   if (!step || step.intervalKind === 'none' || step.timerMode === 'off') return 0;
@@ -775,12 +908,14 @@ export function buildStepRestRecord(step: SessionStep, state: SessionTimerState,
   return { step, baseSeconds: baseRest, pausedSeconds, addedSeconds, actualRestSeconds };
 }
 export function nextTimerSegment(state: SessionTimerState, now: number): SessionTimerState {
-  return { ...state, cursor: state.cursor + 1, phaseStartedAt: now, phasePausedMs: 0, addedSeconds: 0, pausedAt: state.pausedAt === null ? null : now };
+  const { segmentAddedSeconds: _seg, workAddedSeconds: _work, ...rest } = state;
+  return { ...rest, cursor: state.cursor + 1, phaseStartedAt: now, phasePausedMs: 0, addedSeconds: 0, pausedAt: state.pausedAt === null ? null : now };
 }
 export function resetTimerPhase(state: SessionTimerState, now: number): SessionTimerState {
   if (state.endedAt !== null) return state;
+  const { segmentAddedSeconds: _seg, workAddedSeconds: _work, ...rest } = state;
   return {
-    ...state,
+    ...rest,
     phaseStartedAt: now,
     phasePausedMs: 0,
     addedSeconds: 0,
@@ -792,8 +927,9 @@ export function advanceSessionStep(state: SessionTimerState, steps: SessionStep[
   const step = steps[state.cursor];
   if (!step) return { state, completedStep: null };
   const completedStep = buildStepRestRecord(step, state, now);
+  const { segmentAddedSeconds: _seg, workAddedSeconds: _work, ...rest } = state;
   const nextState: SessionTimerState = {
-    ...state,
+    ...rest,
     cursor: state.cursor + 1,
     phaseStartedAt: now,
     phasePausedMs: 0,
@@ -817,9 +953,14 @@ export function advanceSideSubStepOrStep(
     step.intervalKind !== 'none' &&
     step.timerMode !== 'off'
   ) {
-    const active = getActiveSideSegment(sideSegments, timerElapsed(state, now).phase);
+    const active = getActiveSideSegment(
+      sideSegments,
+      timerElapsed(state, now).phase,
+      state.addedSeconds,
+      state.segmentAddedSeconds,
+    );
     if (active && active.index < sideSegments.length - 1) {
-      const nextOffsetMs = (active.offsetSec + active.segment.seconds) * 1000;
+      const nextOffsetMs = (active.offsetSec + active.effectiveSeconds) * 1000;
       const nextState: SessionTimerState = {
         ...state,
         phaseStartedAt: now - nextOffsetMs - state.phasePausedMs,
@@ -853,8 +994,9 @@ export function tickSessionTimer(state: SessionTimerState, steps: SessionStep[],
     if (target <= 0 || timerElapsed(next, now).phase < target) break;
     const boundary = next.phaseStartedAt + next.phasePausedMs + target * 1000;
     expired.push(buildStepRestRecord(step, next, boundary));
+    const { segmentAddedSeconds: _seg, workAddedSeconds: _work, ...rest } = next;
     next = {
-      ...next,
+      ...rest,
       cursor: next.cursor + 1,
       phaseStartedAt: boundary,
       phasePausedMs: 0,

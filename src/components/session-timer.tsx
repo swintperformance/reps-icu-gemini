@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, CheckCheck, Pause, Play, RotateCcw } from 'lucide-react';
 import {
   AlertDialog,
@@ -15,9 +15,12 @@ import { useTraining } from './training-context';
 import {
   addIntervalSeconds,
   advanceSideSubStepOrStep,
+  computeSessionCountdown,
+  computeWorkoutDurationSec,
   firstIncompleteStepIndex,
   formatCountUpClock,
   getActiveSideSegment,
+  resolveEarlyScrollTargetId,
   sessionClock,
   startTimer,
   stepTargetSeconds,
@@ -58,6 +61,7 @@ type SessionTimerProps = {
   onCompleteSteps: (records: StepRestRecord[]) => void;
   onEndWorkout?: () => void;
   onDiscardWorkout?: () => void;
+  onEarlyScrollTarget?: (exerciseId: string | null) => void;
 };
 
 export function SessionTimer({
@@ -67,6 +71,7 @@ export function SessionTimer({
   onCompleteSteps,
   onEndWorkout,
   onDiscardWorkout,
+  onEarlyScrollTarget,
 }: SessionTimerProps) {
   const t = useTraining();
   const [now, setNow] = useState<number | null>(null);
@@ -75,9 +80,12 @@ export function SessionTimer({
   const stepsRef = useRef(steps);
   const stateRef = useRef(state);
   const onCompleteRef = useRef(onCompleteSteps);
+  const onEarlyScrollRef = useRef(onEarlyScrollTarget);
+  const lastEarlyScrollKeyRef = useRef<string | null>(null);
   stepsRef.current = steps;
   stateRef.current = state;
   onCompleteRef.current = onCompleteSteps;
+  onEarlyScrollRef.current = onEarlyScrollTarget;
 
   // Auto-start the continuous session clock when an uncompleted workout opens.
   useEffect(() => {
@@ -106,9 +114,12 @@ export function SessionTimer({
     return () => clearInterval(interval);
   }, [workout.id, t.setTimers]);
 
+  const plannedWorkoutSec = useMemo(() => computeWorkoutDurationSec(workout), [workout]);
   const elapsed = state && now !== null ? timerElapsed(state, now) : { total: workout.sessionSeconds ?? 0, phase: 0 };
+  const sessionCountdown = computeSessionCountdown(plannedWorkoutSec, state, elapsed.total);
   const pausedSec = state && now !== null ? timerPausedSeconds(state, now) : 0;
   const addedSec = state?.addedSeconds ?? 0;
+  const workAddedSec = state?.workAddedSeconds ?? 0;
   const isFinished = workout.completed || (state !== undefined && state.endedAt !== null);
   const activeBlock = activeStep ? workout.blocks[activeStep.blockIndex] : undefined;
   const isListActive = Boolean(activeBlock && isListBlock(activeBlock));
@@ -117,7 +128,9 @@ export function SessionTimer({
   const isPaused = !isFinished && state !== undefined && state.pausedAt !== null;
   const targetSec = state ? stepTargetSeconds(activeStep, state) : (activeStep?.baseSeconds ?? 0);
   const sideSegments = activeStep?.sideSegments;
-  const activeSideInfo = hasInterval ? getActiveSideSegment(sideSegments, elapsed.phase) : null;
+  const activeSideInfo = hasInterval
+    ? getActiveSideSegment(sideSegments, elapsed.phase, addedSec, state?.segmentAddedSeconds)
+    : null;
   const sideBadgeText = (() => {
     const raw = activeSideInfo?.segment.sideLabel?.trim();
     if (!raw) return null;
@@ -130,16 +143,45 @@ export function SessionTimer({
     activeStep !== undefined &&
     activeStep.timerMode === 'work_rest' &&
     activeStep.workSeconds > 0;
+  const effectiveWorkSec = isWorkRestStep ? activeStep.workSeconds + workAddedSec : 0;
   const isWorkPhase = activeSideInfo
     ? activeSideInfo.segment.phase === 'Work'
-    : isWorkRestStep && elapsed.phase < activeStep.workSeconds;
+    : isWorkRestStep && elapsed.phase < effectiveWorkSec;
   const remainingSec = activeSideInfo
     ? activeSideInfo.remainingSec
     : hasInterval
       ? isWorkPhase
-        ? Math.max(0, activeStep.workSeconds - elapsed.phase)
+        ? Math.max(0, effectiveWorkSec - elapsed.phase)
         : Math.max(0, targetSec - elapsed.phase)
       : 0;
+  const displayRemainingSec = hasInterval ? Math.ceil(remainingSec) : 0;
+  const isFinalCountdown =
+    hasInterval &&
+    !isPaused &&
+    !isFinished &&
+    displayRemainingSec >= 1 &&
+    displayRemainingSec <= 3;
+  const activeStepIdx = activeStep ? steps.indexOf(activeStep) : -1;
+  const earlyScrollTargetId = isFinalCountdown
+    ? resolveEarlyScrollTargetId(steps, activeStepIdx, activeSideInfo)
+    : null;
+  const earlyScrollKey =
+    isFinalCountdown && earlyScrollTargetId
+      ? `${activeStepIdx}:${activeSideInfo?.index ?? -1}:${earlyScrollTargetId}`
+      : null;
+
+  useEffect(() => {
+    if (!earlyScrollKey || !earlyScrollTargetId) {
+      if (lastEarlyScrollKeyRef.current !== null) {
+        lastEarlyScrollKeyRef.current = null;
+        onEarlyScrollRef.current?.(null);
+      }
+      return;
+    }
+    if (lastEarlyScrollKeyRef.current === earlyScrollKey) return;
+    lastEarlyScrollKeyRef.current = earlyScrollKey;
+    onEarlyScrollRef.current?.(earlyScrollTargetId);
+  }, [earlyScrollKey, earlyScrollTargetId]);
 
   const handlePause = () => {
     if (isFinished) return;
@@ -161,10 +203,19 @@ export function SessionTimer({
 
   const handleAdd30 = () => {
     if (!hasInterval || isPaused) return;
+    const current = stateRef.current;
+    if (!current || current.endedAt !== null) return;
+    const clickTime = Date.now();
+    const next = addIntervalSeconds(current, 30, { step: activeStep, now: clickTime });
+    stateRef.current = next;
+    setNow(clickTime);
     t.setTimers(prev => {
-      const current = prev[workout.id];
-      if (!current || current.endedAt !== null) return prev;
-      return { ...prev, [workout.id]: addIntervalSeconds(current, 30) };
+      const latest = prev[workout.id];
+      if (!latest || latest.endedAt !== null) return prev;
+      return {
+        ...prev,
+        [workout.id]: addIntervalSeconds(latest, 30, { step: activeStep, now: clickTime }),
+      };
     });
   };
 
@@ -220,8 +271,12 @@ export function SessionTimer({
     >
       <div className="timer-readouts">
         <div className="timer-col">
-          <span className="timer-label">Session</span>
-          <strong className="timer-value" data-testid="session-total">{sessionClock(elapsed.total)}</strong>
+          <span className="timer-label" data-testid="session-label">
+            {sessionCountdown.isOvertime && !isFinished ? 'Session · Overtime' : 'Session'}
+          </span>
+          <strong className="timer-value" data-testid="session-total">
+            {sessionClock(sessionCountdown.remainingSeconds)}
+          </strong>
         </div>
         <div className="timer-col timer-col-right">
           <span className="timer-label" data-testid="interval-mode">{phaseTitle}</span>
@@ -235,7 +290,11 @@ export function SessionTimer({
                 {sideBadgeText}
               </span>
             )}
-            <strong className="timer-value" data-testid="interval-clock">
+            <strong
+              className={`timer-value${isFinalCountdown ? ' timer-countdown-final' : ''}`}
+              data-testid="interval-clock"
+              data-countdown-final={isFinalCountdown ? 'true' : undefined}
+            >
               {rightClockText}
             </strong>
             {showInlineNext && (

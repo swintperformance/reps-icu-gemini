@@ -2182,5 +2182,109 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it("early-scrolls to the next exercise card without moving active highlight and yields to manual scroll", () => {
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+    try {
+      const listSession: Scheduled = {
+        id: "sched-early-scroll",
+        name: "Prep",
+        category: "Mobility/Isometric",
+        athleteId: sampleAthletes[0]!.id,
+        date: "2026-12-24",
+        completed: false,
+        blocks: [
+          {
+            id: "ex-cat-cow",
+            title: "Movement Prep",
+            blockType: "list",
+            exercise: "Cat-Cow",
+            percent: null,
+            effort: "MP",
+            effortMode: "MP",
+            attributes: ["interval"],
+            sets: [
+              { reps: 1, workSeconds: 0, weight: null, weightSource: null, done: false, interval: 20, intervalSec: 20 },
+            ],
+            subExercises: [
+              {
+                id: "ex-bird-dog",
+                exercise: "Bird Dog",
+                percent: null,
+                effort: "MP",
+                effortMode: "MP",
+                attributes: ["interval"],
+                sets: [
+                  { reps: 1, workSeconds: 0, weight: null, weightSource: null, done: false, interval: 30, intervalSec: 30 },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const steps = sessionSteps(listSession);
+      const { container, rerender, unmount } = render(
+        <SessionBlocks
+          workout={listSession}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={0}
+          earlyScrollExerciseId={null}
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      scrollSpy.mockClear();
+
+      // Trigger early scroll to ex-bird-dog while ex-cat-cow is STILL running
+      rerender(
+        <SessionBlocks
+          workout={listSession}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={0}
+          earlyScrollExerciseId="ex-bird-dog"
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(container.querySelector('[data-exercise-active="true"]')).toHaveAttribute("data-exercise-id", "ex-cat-cow");
+      expect(container.querySelector('[data-exercise-id="ex-bird-dog"]')).not.toHaveAttribute("data-exercise-active");
+
+      // Simulate manual user scroll -> yields auto-scroll
+      scrollSpy.mockClear();
+      fireEvent.wheel(container.firstElementChild as Element);
+      rerender(
+        <SessionBlocks
+          workout={listSession}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={0}
+          earlyScrollExerciseId={null}
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      rerender(
+        <SessionBlocks
+          workout={listSession}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={0}
+          earlyScrollExerciseId="ex-bird-dog"
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      expect(scrollSpy).not.toHaveBeenCalled();
+      unmount();
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });
 

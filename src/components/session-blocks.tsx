@@ -118,6 +118,7 @@ type SessionBlocksProps = {
   onToggleBlockTimer?: (blockIndex: number) => void;
   mode?: "active" | "overview";
   paused?: boolean;
+  earlyScrollExerciseId?: string | null;
 };
 
 export function SessionBlocks({
@@ -132,12 +133,14 @@ export function SessionBlocks({
   onToggleBlockTimer,
   mode = "active",
   paused = false,
+  earlyScrollExerciseId = null,
 }: SessionBlocksProps) {
   const [editingStep, setEditingStep] = useState<number | null>(null);
   const [openRirKey, setOpenRirKey] = useState<string | null>(null);
   const [videoModal, setVideoModal] = useState<{ name: string; url: string } | null>(null);
   const [brokenGifs, setBrokenGifs] = useState<Record<string, boolean>>({});
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const userScrollPauseUntilRef = useRef(0);
   const isOverview = mode === "overview";
   const activeStep = steps[activeStepIndex];
   const unit = athlete?.unit ?? "lb";
@@ -152,6 +155,25 @@ export function SessionBlocks({
     if (isOverview || workout.completed) return;
     const root = containerRef.current;
     if (!root) return;
+    const scrollSurface = root.closest(".workout-player-scroll") ?? root;
+    const markManualScroll = () => {
+      userScrollPauseUntilRef.current = Date.now() + 8000;
+    };
+    scrollSurface.addEventListener("wheel", markManualScroll, { passive: true });
+    scrollSurface.addEventListener("touchmove", markManualScroll, { passive: true });
+    scrollSurface.addEventListener("pointerdown", markManualScroll, { passive: true });
+    return () => {
+      scrollSurface.removeEventListener("wheel", markManualScroll);
+      scrollSurface.removeEventListener("touchmove", markManualScroll);
+      scrollSurface.removeEventListener("pointerdown", markManualScroll);
+    };
+  }, [isOverview, workout.completed]);
+
+  useEffect(() => {
+    if (isOverview || workout.completed) return;
+    if (Date.now() < userScrollPauseUntilRef.current) return;
+    const root = containerRef.current;
+    if (!root) return;
     const activeTarget =
       root.querySelector<HTMLElement>('[data-exercise-active="true"]') ??
       root.querySelector<HTMLElement>('[data-step-state="active"]');
@@ -159,6 +181,18 @@ export function SessionBlocks({
       activeTarget.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [isOverview, workout.completed, activeStepIndex, activeStep?.exerciseId, activeStep?.setIndex]);
+
+  useEffect(() => {
+    if (isOverview || workout.completed || paused || !earlyScrollExerciseId) return;
+    if (Date.now() < userScrollPauseUntilRef.current) return;
+    const root = containerRef.current;
+    if (!root) return;
+    const selector = `[data-exercise-id="${earlyScrollExerciseId.replace(/"/g, '\\"')}"]`;
+    const nextTarget = root.querySelector<HTMLElement>(selector);
+    if (nextTarget && typeof nextTarget.scrollIntoView === "function") {
+      nextTarget.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [isOverview, workout.completed, paused, earlyScrollExerciseId]);
 
   const updateSet = (
     blockIndex: number,

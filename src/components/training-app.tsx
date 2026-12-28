@@ -3100,6 +3100,7 @@ function SessionDialog({
   const [stage, setStage] = useState<"overview" | "active">(() =>
     value.completed || Boolean(t.timers[value.id]) ? "active" : "overview",
   );
+  const [earlyScrollExerciseId, setEarlyScrollExerciseId] = useState<string | null>(null);
   const steps = sessionSteps(form);
   const timerState = t.timers[form.id];
   const isPaused = !form.completed && timerState !== undefined && timerState.pausedAt !== null;
@@ -3278,6 +3279,7 @@ function SessionDialog({
                 onCompleteSteps={handleCompleteSteps}
                 onEndWorkout={handleEndWorkout}
                 onDiscardWorkout={handleDiscardWorkout}
+                onEarlyScrollTarget={setEarlyScrollExerciseId}
               />
               <div className="player-topbar">
                 <div className="player-topbar-meta">
@@ -3339,6 +3341,7 @@ function SessionDialog({
                   }
                 }}
                 paused={isPaused}
+                earlyScrollExerciseId={earlyScrollExerciseId}
               />
               <div className="player-footer">
                 <div className="flex items-center justify-between text-xs">

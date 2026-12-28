@@ -152,6 +152,7 @@ describe('Mobile workout execution', () => {
       phaseElapsedMs: 20000,
       phasePausedMs: 20000,
       addedSeconds: 30,
+      sessionAddedSeconds: 30,
       cursor: 1,
     });
 
@@ -160,6 +161,7 @@ describe('Mobile workout execution', () => {
     expect(timerElapsed(resumed, 5_000_000)).toEqual({ total: 90, phase: 20 });
     expect(timerPausedSeconds(resumed, 5_000_000)).toBe(20);
     expect(resumed.addedSeconds).toBe(30);
+    expect(resumed.sessionAddedSeconds).toBe(30);
     expect(resumed.cursor).toBe(1);
 
     // Start over resets completion and saved timer

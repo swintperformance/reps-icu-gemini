@@ -1945,6 +1945,15 @@ input[type="number"].input {
   color: var(--player-header-fg);
   margin-top: 2px;
 }
+.timer-value.timer-countdown-final {
+  color: #fecaca;
+  background: rgba(220, 38, 38, 0.28);
+  border: 1px solid rgba(248, 113, 113, 0.72);
+  border-radius: 8px;
+  padding: 1px 8px;
+  line-height: 1.05;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
 @media (max-width: 480px) {
   .session-timer {
     padding: 10px 12px 12px;
@@ -1954,6 +1963,9 @@ input[type="number"].input {
   }
   .timer-value {
     font-size: 24px;
+  }
+  .timer-value.timer-countdown-final {
+    padding: 1px 6px;
   }
   .timer-right-inline {
     gap: 5px;

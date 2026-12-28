@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '@/components/auth-context';
 import { SessionTimer } from '@/components/session-timer';
 import { TrainingProvider } from '@/components/training-context';
-import { sessionSteps } from '@/lib/session-timer';
+import { computeWorkoutDurationSec, sessionClock, sessionSteps } from '@/lib/session-timer';
 import { assignProgram, sampleAthletes, samplePrograms } from '@/lib/training';
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -59,7 +59,7 @@ function renderTimer(onEndWorkout = vi.fn(), onDiscardWorkout = vi.fn()) {
     </QueryClientProvider>,
   );
 
-  return { onEndWorkout, onDiscardWorkout };
+  return { onEndWorkout, onDiscardWorkout, plannedSec: computeWorkoutDurationSec(workout) };
 }
 
 describe('Pause menu during active workout', () => {
@@ -67,17 +67,17 @@ describe('Pause menu during active workout', () => {
     vi.useRealTimers();
   });
 
-  it('freezes only the Interval timer while the Session timer keeps running continuously, and opens Resume / End / Discard menu', () => {
+  it('freezes only the Interval timer while the Session countdown keeps running continuously, and opens Resume / End / Discard menu', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
 
-    renderTimer();
+    const { plannedSec } = renderTimer();
 
     // Advance 10 seconds before pausing
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
-    expect(screen.getByTestId('session-total')).toHaveTextContent('00:10');
+    expect(screen.getByTestId('session-total')).toHaveTextContent(sessionClock(plannedSec - 10));
     expect(screen.getByTestId('interval-clock')).toHaveTextContent('01:35');
 
     // Tap Pause
@@ -90,14 +90,14 @@ describe('Pause menu during active workout', () => {
     expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument();
     expect(screen.getByTestId('interval-mode')).toHaveTextContent('Interval · Paused');
 
-    // Advance 12 seconds while paused -> Session continues to 00:22, Interval remains frozen at 01:35
+    // Advance 12 seconds while paused -> Session countdown continues to plannedSec - 22, Interval stays frozen at 01:35
     act(() => {
       vi.advanceTimersByTime(12_000);
     });
-    expect(screen.getByTestId('session-total')).toHaveTextContent('00:22');
+    expect(screen.getByTestId('session-total')).toHaveTextContent(sessionClock(plannedSec - 22));
     expect(screen.getByTestId('interval-clock')).toHaveTextContent('01:35');
 
-    // Resume closes pause menu and resumes Interval from 01:35 while Session kept running
+    // Resume closes pause menu and resumes Interval from 01:35 while Session kept counting down
     fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
     expect(screen.queryByTestId('pause-menu')).not.toBeInTheDocument();
     expect(screen.getByTestId('interval-mode')).toHaveTextContent('Interval');
@@ -105,7 +105,7 @@ describe('Pause menu during active workout', () => {
     act(() => {
       vi.advanceTimersByTime(5_000);
     });
-    expect(screen.getByTestId('session-total')).toHaveTextContent('00:27');
+    expect(screen.getByTestId('session-total')).toHaveTextContent(sessionClock(plannedSec - 27));
     expect(screen.getByTestId('interval-clock')).toHaveTextContent('01:30');
   });
 
@@ -113,7 +113,7 @@ describe('Pause menu during active workout', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
 
-    const { onEndWorkout } = renderTimer();
+    const { onEndWorkout, plannedSec } = renderTimer();
 
     act(() => {
       vi.advanceTimersByTime(5_000);
@@ -128,13 +128,13 @@ describe('Pause menu during active workout', () => {
       vi.advanceTimersByTime(6_000);
     });
 
-    // Cancel ("No") -> stays in pause menu, Interval still frozen, Session keeps running
+    // Cancel ("No") -> stays in pause menu, Interval still frozen, Session keeps counting down
     fireEvent.click(screen.getByRole('button', { name: 'No' }));
     expect(onEndWorkout).not.toHaveBeenCalled();
     expect(screen.getByTestId('pause-menu')).toBeInTheDocument();
     expect(screen.getByTestId('interval-mode')).toHaveTextContent('Interval · Paused');
     expect(screen.getByTestId('interval-clock')).toHaveTextContent('01:40');
-    expect(screen.getByTestId('session-total')).toHaveTextContent('00:11');
+    expect(screen.getByTestId('session-total')).toHaveTextContent(sessionClock(plannedSec - 11));
 
     // Confirm ("Yes")
     fireEvent.click(screen.getByRole('button', { name: 'End' }));
@@ -146,7 +146,7 @@ describe('Pause menu during active workout', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
 
-    const { onDiscardWorkout } = renderTimer();
+    const { onDiscardWorkout, plannedSec } = renderTimer();
 
     act(() => {
       vi.advanceTimersByTime(5_000);
@@ -163,13 +163,13 @@ describe('Pause menu during active workout', () => {
       vi.advanceTimersByTime(4_000);
     });
 
-    // Cancel ("No") -> stays in pause menu, Interval still frozen, Session keeps running
+    // Cancel ("No") -> stays in pause menu, Interval still frozen, Session keeps counting down
     fireEvent.click(screen.getByRole('button', { name: 'No' }));
     expect(onDiscardWorkout).not.toHaveBeenCalled();
     expect(screen.getByTestId('pause-menu')).toBeInTheDocument();
     expect(screen.getByTestId('interval-mode')).toHaveTextContent('Interval · Paused');
     expect(screen.getByTestId('interval-clock')).toHaveTextContent('01:40');
-    expect(screen.getByTestId('session-total')).toHaveTextContent('00:09');
+    expect(screen.getByTestId('session-total')).toHaveTextContent(sessionClock(plannedSec - 9));
 
     // Confirm ("Yes")
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
@@ -307,5 +307,280 @@ describe('Pause menu during active workout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next step' }));
     expect(onCompleteSteps).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('interval-clock')).toHaveTextContent('0:00');
+  });
+
+  it('adds +30s immediately to active R/L side segment countdown and keeps session countdown extended across Next', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
+
+    const workout = {
+      ...assignProgram(samplePrograms[0]!, sampleAthletes[0]!, '2026-11-23')[0]!,
+      id: 'w-list-add30',
+      blocks: [
+        {
+          id: 'blk-add30',
+          blockType: 'list' as const,
+          exercise: 'Split Squat Hold',
+          percent: null,
+          effort: 'MP',
+          effortMode: 'MP' as const,
+          side_mode: 'alternating_split' as const,
+          per_side_work_sec: [20, 30] as [number, number],
+          sets: [
+            {
+              reps: 1,
+              weight: null,
+              weightSource: null,
+              done: false,
+              interval: 30,
+              workSeconds: 20,
+              workIntervalSec: 20,
+              restIntervalSec: 10,
+            },
+          ],
+        },
+      ],
+    };
+    const steps = sessionSteps(workout);
+    const plannedSec = computeWorkoutDurationSec(workout); // 20 + 10 + 30 + 10 = 70s
+    expect(plannedSec).toBe(70);
+
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <TrainingProvider>
+            <SessionTimer
+              workout={workout}
+              steps={steps}
+              activeStep={steps[0]}
+              onCompleteSteps={vi.fn()}
+            />
+          </TrainingProvider>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId('session-total')).toHaveTextContent('01:10');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:20');
+
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.getByTestId('session-total')).toHaveTextContent('01:05');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:15');
+
+    // Click +30s -> both active sub-step countdown (00:15 -> 00:45) and session countdown (01:05 -> 01:35) jump immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Add 30 seconds' }));
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:45');
+    expect(screen.getByTestId('session-total')).toHaveTextContent('01:35');
+
+    // Next skips the extended Right Work segment cleanly to Right Rest (00:10) while session countdown stays extended
+    fireEvent.click(screen.getByRole('button', { name: 'Next step' }));
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Rest');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:10');
+    expect(screen.getByTestId('session-total')).toHaveTextContent('01:35');
+
+    // Overtime clamps session-total cleanly at 00:00 and labels Overtime
+    act(() => {
+      vi.advanceTimersByTime(100_000);
+    });
+    expect(screen.getByTestId('session-total')).toHaveTextContent('00:00');
+    expect(screen.getByTestId('session-label')).toHaveTextContent('Session · Overtime');
+  });
+
+  it('adds +30s immediately during Work phase of a non-split work/rest step', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
+
+    const workout = {
+      ...assignProgram(samplePrograms[0]!, sampleAthletes[0]!, '2026-11-23')[0]!,
+      id: 'w-wr-add30',
+      blocks: [
+        {
+          id: 'blk-wr-add30',
+          blockType: 'list' as const,
+          exercise: 'Plank',
+          percent: null,
+          effort: 'MP',
+          effortMode: 'MP' as const,
+          side_mode: 'none' as const,
+          sets: [
+            {
+              reps: 1,
+              weight: null,
+              weightSource: null,
+              done: false,
+              interval: 45,
+              workSeconds: 30,
+              workIntervalSec: 30,
+              restIntervalSec: 15,
+            },
+          ],
+        },
+      ],
+    };
+    const steps = sessionSteps(workout);
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <TrainingProvider>
+            <SessionTimer
+              workout={workout}
+              steps={steps}
+              activeStep={steps[0]}
+              onCompleteSteps={vi.fn()}
+            />
+          </TrainingProvider>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId('session-total')).toHaveTextContent('00:45');
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Work');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:30');
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:20');
+    expect(screen.getByTestId('session-total')).toHaveTextContent('00:35');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add 30 seconds' }));
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Work');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:50');
+    expect(screen.getByTestId('session-total')).toHaveTextContent('01:05');
+
+    // After 50s more, transitions cleanly into Rest (00:15)
+    act(() => {
+      vi.advanceTimersByTime(50_000);
+    });
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Rest');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:15');
+    expect(screen.getByTestId('session-total')).toHaveTextContent('00:15');
+  });
+
+  it('highlights the final 3-2-1 seconds in red, clears on pause/+30s/next, and emits early-scroll target only when moving to a different exercise', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-23T12:00:00.000Z'));
+
+    const workout = {
+      ...assignProgram(samplePrograms[0]!, sampleAthletes[0]!, '2026-11-23')[0]!,
+      id: 'w-list-321',
+      blocks: [
+        {
+          id: 'ex-first',
+          blockType: 'list' as const,
+          exercise: 'Cat-Cow',
+          percent: null,
+          effort: 'MP',
+          effortMode: 'MP' as const,
+          side_mode: 'per_side' as const,
+          side_labels: ['R', 'L'] as [string, string],
+          sets: [
+            {
+              reps: 1,
+              weight: null,
+              weightSource: null,
+              done: false,
+              interval: 6,
+              intervalSec: 6,
+              workSeconds: 0,
+            },
+          ],
+          subExercises: [
+            {
+              id: 'ex-second',
+              exercise: 'Bird Dog',
+              percent: null,
+              effort: 'MP',
+              effortMode: 'MP' as const,
+              sets: [
+                {
+                  reps: 1,
+                  weight: null,
+                  weightSource: null,
+                  done: false,
+                  interval: 10,
+                  intervalSec: 10,
+                  workSeconds: 0,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const steps = sessionSteps(workout);
+    const onEarlyScrollTarget = vi.fn();
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <TrainingProvider>
+            <SessionTimer
+              workout={workout}
+              steps={steps}
+              activeStep={steps[0]}
+              onCompleteSteps={vi.fn()}
+              onEarlyScrollTarget={onEarlyScrollTarget}
+            />
+          </TrainingProvider>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    const clockEl = screen.getByTestId('interval-clock');
+    expect(clockEl).toHaveTextContent('00:06');
+    expect(clockEl).not.toHaveClass('timer-countdown-final');
+
+    // Advance to 3s remaining on sub-step 1 (Right side of ex-first). Next sub-step is SAME exercise -> no early scroll target!
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(clockEl).toHaveTextContent('00:03');
+    expect(clockEl).toHaveClass('timer-countdown-final');
+    expect(clockEl).toHaveAttribute('data-countdown-final', 'true');
+    expect(onEarlyScrollTarget).not.toHaveBeenCalledWith('ex-second');
+
+    // Pause clears the red cue immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Pause interval' }));
+    expect(clockEl).not.toHaveClass('timer-countdown-final');
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(clockEl).toHaveClass('timer-countdown-final');
+
+    // +30s clears the red cue immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Add 30 seconds' }));
+    expect(clockEl).toHaveTextContent('00:33');
+    expect(clockEl).not.toHaveClass('timer-countdown-final');
+
+    // Next advances to sub-step 2 (Left side of ex-first, 6s)
+    fireEvent.click(screen.getByRole('button', { name: 'Next step' }));
+    expect(clockEl).toHaveTextContent('00:06');
+    expect(clockEl).not.toHaveClass('timer-countdown-final');
+
+    // Advance to 3s remaining on final sub-step -> red cue ON + emits 'ex-second' once
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(clockEl).toHaveTextContent('00:03');
+    expect(clockEl).toHaveClass('timer-countdown-final');
+    expect(onEarlyScrollTarget).toHaveBeenCalledWith('ex-second');
+    const callsAt3 = onEarlyScrollTarget.mock.calls.filter((c) => c[0] === 'ex-second').length;
+    expect(callsAt3).toBe(1);
+
+    // Advance to 2s and 1s -> stays red, does NOT re-emit 'ex-second'
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(clockEl).toHaveTextContent('00:02');
+    expect(clockEl).toHaveClass('timer-countdown-final');
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(clockEl).toHaveTextContent('00:01');
+    expect(clockEl).toHaveClass('timer-countdown-final');
+    expect(onEarlyScrollTarget.mock.calls.filter((c) => c[0] === 'ex-second').length).toBe(1);
   });
 });
