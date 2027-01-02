@@ -213,7 +213,7 @@ export type SavedBlock = {
   tags?: string[];
   block: Block;
 };
-export type WorkoutStatus = "not_started" | "in_progress" | "completed";
+export type WorkoutStatus = "not_started" | "in_progress" | "completed" | "partial" | "skipped";
 export type SavedTimerSnapshot = {
   totalElapsedMs: number;
   phaseElapsedMs: number;
@@ -236,6 +236,14 @@ export type Athlete = {
   program: string;
   maxes: Record<string, number>;
   color: string;
+  email?: string;
+  phone?: string;
+  crmNotes?: string;
+  isActive?: boolean;
+  membershipTierId?: string | null;
+  membershipTierName?: string | null;
+  createdAt?: string | null;
+  reactivatedAt?: string | null;
 };
 export type Workout = { id: string; name: string; category: string; blocks: Block[] };
 export type Program = {

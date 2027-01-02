@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Check, Lock, Pencil, Timer, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { shortClock } from "@/components/session-timer";
-import { resolveBlockTimer, type SessionStep } from "@/lib/session-timer";
+import { resolveAutoScrollTarget, resolveBlockTimer, type SessionStep } from "@/lib/session-timer";
 import { ExerciseVideoModal } from "@/components/exercise-video-modal";
 import {
   ONE_RM_APPROVAL_THRESHOLD_PCT,
@@ -174,13 +174,32 @@ export function SessionBlocks({
     if (Date.now() < userScrollPauseUntilRef.current) return;
     const root = containerRef.current;
     if (!root) return;
-    const activeTarget =
-      root.querySelector<HTMLElement>('[data-exercise-active="true"]') ??
-      root.querySelector<HTMLElement>('[data-step-state="active"]');
+    const target = resolveAutoScrollTarget(workout, steps, activeStepIndex);
+    let activeTarget: HTMLElement | null = null;
+    if (target?.kind === "exercise") {
+      const escapedId = target.exerciseId.replace(/"/g, '\\"');
+      activeTarget =
+        root.querySelector<HTMLElement>(
+          `[data-block-index="${target.blockIndex}"] [data-exercise-id="${escapedId}"]`,
+        ) ?? root.querySelector<HTMLElement>(`[data-exercise-id="${escapedId}"]`);
+    } else if (target?.kind === "rest-item") {
+      activeTarget = root.querySelector<HTMLElement>(
+        `[data-block-index="${target.blockIndex}"] [data-item-kind="rest"][data-step-index="${activeStepIndex}"]`,
+      );
+    } else if (target?.kind === "rest-banner") {
+      activeTarget = root.querySelector<HTMLElement>(
+        `.player-rest-banner[data-step-index="${target.stepIndex}"]`,
+      );
+    }
+    if (!activeTarget) {
+      activeTarget =
+        root.querySelector<HTMLElement>('[data-exercise-active="true"]') ??
+        root.querySelector<HTMLElement>('[data-step-state="active"]');
+    }
     if (activeTarget && typeof activeTarget.scrollIntoView === "function") {
       activeTarget.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
-  }, [isOverview, workout.completed, activeStepIndex, activeStep?.exerciseId, activeStep?.setIndex]);
+  }, [isOverview, workout, steps, activeStepIndex, activeStep?.exerciseId, activeStep?.setIndex]);
 
   useEffect(() => {
     if (isOverview || workout.completed || paused || !earlyScrollExerciseId) return;
@@ -228,7 +247,7 @@ export function SessionBlocks({
     <div ref={containerRef} className={paused ? "player-blocks-paused" : undefined}>
       {workout.blocks.map((block, blockIndex) => {
         const restStep = steps.find(
-          (s) => s.blockIndex === blockIndex && s.intervalKind === "rest",
+          (s) => s.blockIndex === blockIndex && s.intervalKind === "rest" && !s.restItemId,
         );
         const restActive =
           !isOverview &&
@@ -271,7 +290,7 @@ export function SessionBlocks({
           isOverview ||
           (!workout.completed &&
             activeStep?.blockIndex === blockIndex &&
-            activeStep.intervalKind !== "rest");
+            (activeStep.intervalKind !== "rest" || Boolean(activeStep.restItemId)));
         const upcoming =
           !isOverview &&
           !workout.completed &&
@@ -354,8 +373,38 @@ export function SessionBlocks({
                 {items.map((item) => {
                   if (isRestBlockItem(item)) {
                     const sec = Math.max(5, item.restSeconds ?? 30);
+                    const inBlockRestStep = steps.find(
+                      (s) =>
+                        s.blockIndex === blockIndex &&
+                        s.intervalKind === "rest" &&
+                        s.restItemId === item.id,
+                    );
+                    const itemRestActive =
+                      !isOverview &&
+                      !workout.completed &&
+                      inBlockRestStep !== undefined &&
+                      activeStep?.index === inBlockRestStep.index;
+                    const itemRestDone =
+                      !isOverview &&
+                      (workout.completed ||
+                        (inBlockRestStep !== undefined &&
+                          inBlockRestStep.index < activeStepIndex));
                     return (
-                      <div className="player-inblock-rest" key={item.id}>
+                      <div
+                        className={`player-inblock-rest ${itemRestActive ? "player-inblock-rest-active" : itemRestDone ? "player-inblock-rest-done" : ""}`}
+                        data-step-index={inBlockRestStep?.index}
+                        data-item-kind="rest"
+                        data-step-state={
+                          isOverview
+                            ? "overview"
+                            : itemRestActive
+                              ? "active"
+                              : itemRestDone
+                                ? "completed"
+                                : "upcoming"
+                        }
+                        key={item.id}
+                      >
                         <span>Rest</span>
                         <span className="tabular-nums">
                           {sec < 60 ? `${sec}s` : shortClock(sec)}

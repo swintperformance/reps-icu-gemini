@@ -200,9 +200,8 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
 
     render(<Harness />);
 
-    // No + Build, no Build, no standalone Rest buttons, no Athlete Preview
+    // No + Build, no Build, no Athlete Preview
     expect(screen.queryByRole("button", { name: /\+?\s*Build/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Rest/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Athlete Preview/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Copy Week/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Repeat this week/i })).not.toBeInTheDocument();
@@ -2286,5 +2285,368 @@ describe("Structured Drag-and-Drop Workout Builder & Program Builder Views", () 
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it("supports + Rest inside blocks and compact + Rest divider between blocks with interval-only cards and immediate duration updates", () => {
+    const initialWorkout: Workout = {
+      id: "w-rest-builder",
+      name: "Rest Builder Check",
+      category: "Movement",
+      blocks: [
+        {
+          id: "blk-a",
+          title: "Block A",
+          blockType: "list",
+          exercise: "Cat-Cow",
+          percent: null,
+          effort: "MP",
+          effortMode: "MP",
+          roundInterval: null,
+          sets: [
+            { reps: 1, weight: null, weightSource: null, done: false, interval: 60, intervalSec: 60, workSeconds: 0 },
+          ],
+        },
+        {
+          id: "blk-b",
+          title: "Block B",
+          blockType: "list",
+          exercise: "Dead Bug",
+          percent: null,
+          effort: "MP",
+          effortMode: "MP",
+          roundInterval: null,
+          sets: [
+            { reps: 1, weight: null, weightSource: null, done: false, interval: 60, intervalSec: 60, workSeconds: 0 },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <WorkoutBuilderPanel
+        value={initialWorkout}
+        athletes={sampleAthletes}
+        exercises={sampleExercises}
+        programs={samplePrograms}
+        savedBlocks={sampleSavedBlocks}
+        onClose={() => undefined}
+        onSave={() => undefined}
+      />,
+    );
+
+    // Baseline: 60s + 60s = 02:00
+    expect(screen.getByTestId("coach-diagnostics")).toHaveTextContent("Est. 02:00");
+
+    // 1. Add in-block rest inside Block 1 -> 02:30, interval-only controls (no category, + Attr, L/R, weight/rep/set editors)
+    fireEvent.click(screen.getByTestId("builder-add-rest-0"));
+    expect(screen.getByTestId("coach-diagnostics")).toHaveTextContent("Est. 02:30");
+
+    const inBlockRestCard = screen.getByTestId("exercise-card-0-1");
+    expect(inBlockRestCard).toHaveAttribute("data-item-kind", "rest");
+    expect(within(inBlockRestCard).getByLabelText("Block 1 rest slot 2 seconds")).toHaveValue(30);
+    expect(within(inBlockRestCard).queryByText(/\+ Attr/i)).not.toBeInTheDocument();
+    expect(within(inBlockRestCard).queryByRole("button", { name: /L\/R/i })).not.toBeInTheDocument();
+    expect(within(inBlockRestCard).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(inBlockRestCard).queryByLabelText(/weight|reps/i)).not.toBeInTheDocument();
+
+    // Update in-block rest to 45s -> 02:45
+    fireEvent.change(within(inBlockRestCard).getByLabelText("Block 1 rest slot 2 seconds"), {
+      target: { value: "45" },
+    });
+    expect(screen.getByTestId("coach-diagnostics")).toHaveTextContent("Est. 02:45");
+
+    // 2. Insert between-block rest divider between Block 1 and Block 2 -> 03:45 (adds 60s)
+    const divider = screen.getByTestId("builder-rest-divider-0");
+    fireEvent.click(within(divider).getByRole("button", { name: /Insert rest between block 1 and block 2/i }));
+    expect(screen.getByTestId("coach-diagnostics")).toHaveTextContent("Est. 03:45");
+
+    const betweenRestCard = screen.getByTestId("builder-block-1");
+    expect(betweenRestCard).toHaveAttribute("data-block-kind", "rest");
+    expect(within(betweenRestCard).getByLabelText("Rest block 2 seconds")).toHaveValue(60);
+    expect(within(betweenRestCard).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(betweenRestCard).queryByText(/\+ Attr/i)).not.toBeInTheDocument();
+    expect(within(betweenRestCard).queryByRole("button", { name: /L\/R/i })).not.toBeInTheDocument();
+
+    // Delete between-block rest -> back to 02:45
+    fireEvent.click(within(betweenRestCard).getByRole("button", { name: "Remove block 2" }));
+    expect(screen.getByTestId("coach-diagnostics")).toHaveTextContent("Est. 02:45");
+  });
+
+  it("renders active in-block and between-block rest phases in Athlete View without check-offs or attribute editors", async () => {
+    const { sessionSteps } = await import("@/lib/session-timer");
+    const { newRestBlock, newRestSubExercise } = await import("@/lib/training");
+    const restItem = newRestSubExercise(30);
+    restItem.id = "rest-inblock-1";
+    const listSession: Scheduled = {
+      id: "sched-rest-runner",
+      name: "Rest Runner Session",
+      category: "Movement",
+      date: "2026-12-28",
+      athleteId: sampleAthletes[0]!.id,
+      completed: false,
+      blocks: [
+        {
+          id: "blk-list-1",
+          title: "PREP",
+          blockType: "list",
+          exercise: "Cat-Cow",
+          percent: null,
+          effort: "MP",
+          effortMode: "MP",
+          roundInterval: null,
+          sets: [
+            { reps: 1, weight: null, weightSource: null, done: false, interval: 45, intervalSec: 45, workSeconds: 0 },
+          ],
+          subExercises: [
+            restItem,
+            {
+              id: "ex-dead-bug",
+              kind: "exercise",
+              exercise: "Dead Bug",
+              percent: null,
+              effort: "MP",
+              effortMode: "MP",
+              sets: [
+                { reps: 1, weight: null, weightSource: null, done: false, interval: 45, intervalSec: 45, workSeconds: 0 },
+              ],
+            },
+          ],
+        },
+        newRestBlock(60, "Rest"),
+        {
+          id: "blk-list-2",
+          title: "MAIN",
+          blockType: "list",
+          exercise: "Glute Bridge",
+          percent: null,
+          effort: "MP",
+          effortMode: "MP",
+          roundInterval: null,
+          sets: [
+            { reps: 1, weight: null, weightSource: null, done: false, interval: 45, intervalSec: 45, workSeconds: 0 },
+          ],
+        },
+      ],
+    };
+    const steps = sessionSteps(listSession);
+    const inBlockIdx = steps.findIndex((s) => s.restItemId === "rest-inblock-1");
+    const betweenIdx = steps.findIndex((s) => s.intervalKind === "rest" && !s.restItemId);
+    expect(inBlockIdx).toBe(1);
+    expect(betweenIdx).toBe(3);
+
+    const { container, rerender } = render(
+      <SessionBlocks
+        workout={listSession}
+        athlete={sampleAthletes[0]}
+        exercises={sampleExercises}
+        steps={steps}
+        activeStepIndex={inBlockIdx}
+        onChangeWorkout={() => undefined}
+      />,
+    );
+
+    const inBlockEl = container.querySelector('[data-item-kind="rest"]') as HTMLElement;
+    expect(inBlockEl).toHaveAttribute("data-step-state", "active");
+    expect(inBlockEl).toHaveClass("player-inblock-rest-active");
+    expect(within(inBlockEl).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(inBlockEl).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(inBlockEl).queryByRole("spinbutton")).not.toBeInTheDocument();
+
+    rerender(
+      <SessionBlocks
+        workout={listSession}
+        athlete={sampleAthletes[0]}
+        exercises={sampleExercises}
+        steps={steps}
+        activeStepIndex={betweenIdx}
+        onChangeWorkout={() => undefined}
+      />,
+    );
+    const betweenEl = container.querySelector(".player-rest-banner") as HTMLElement;
+    expect(betweenEl).toHaveAttribute("data-step-state", "active");
+    expect(betweenEl).toHaveClass("player-rest-banner-active");
+    expect(within(betweenEl).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(betweenEl).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("renders explicit + Rest, between-block divider, and + Block Rest in ProgramBuilderWorkspace Week View with editable interval-only rows", () => {
+    const baseProgram: Program = {
+      id: "p-rest-controls",
+      name: "Rest Controls Meso",
+      weeks: 4,
+      blockLength: 4,
+      category: "Strength",
+      days: [{ day: 0, workout: cloneWorkout(sampleWorkouts[0]!) }],
+    };
+
+    function Harness() {
+      const [program, setProgram] = useState(baseProgram);
+      return (
+        <ProgramBuilderWorkspace
+          program={program}
+          tab="week"
+          workouts={sampleWorkouts}
+          athletes={sampleAthletes}
+          exercises={sampleExercises}
+          savedBlocks={sampleSavedBlocks}
+          onChangeProgram={setProgram}
+          onEditWorkout={() => undefined}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    // In-block + Rest button beside + Exercise inserts editable interval-only rest row
+    const addInBlockBtn = screen.getByTestId("week-add-rest-0-0");
+    expect(addInBlockBtn).toHaveTextContent("+ Rest");
+    fireEvent.click(addInBlockBtn);
+
+    const restItemRow = screen.getByTestId("week-inblock-rest-0-0-3");
+    expect(restItemRow).toHaveAttribute("data-item-kind", "rest");
+    expect(within(restItemRow).getByRole("spinbutton")).toHaveValue(30);
+    expect(within(restItemRow).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(restItemRow).queryByText(/\+ Attr/i)).not.toBeInTheDocument();
+    expect(within(restItemRow).queryByRole("button", { name: /L\/R/i })).not.toBeInTheDocument();
+
+    // Update interval to 45s and delete works
+    fireEvent.change(within(restItemRow).getByRole("spinbutton"), { target: { value: "45" } });
+    expect(within(restItemRow).getByRole("spinbutton")).toHaveValue(45);
+    fireEvent.click(within(restItemRow).getByRole("button", { name: /Remove rest item 4/i }));
+    expect(screen.queryByTestId("week-inblock-rest-0-0-3")).not.toBeInTheDocument();
+
+    // Between-block + Rest divider inserts editable rest block with delete button
+    const divider = screen.getByTestId("week-rest-divider-0-0");
+    fireEvent.click(within(divider).getByRole("button", { name: /Insert rest between block 1 and block 2/i }));
+    const restBlockInput = screen.getByTestId("week-rest-block-input-0-1");
+    expect(restBlockInput).toHaveValue(60);
+    fireEvent.change(restBlockInput, { target: { value: "90" } });
+    expect(restBlockInput).toHaveValue(90);
+    fireEvent.click(screen.getByRole("button", { name: "Remove rest block 2" }));
+    expect(screen.queryByTestId("week-rest-block-input-0-1")).not.toBeInTheDocument();
+
+    // Dedicated + Block Rest appends a rest block at the end
+    fireEvent.click(screen.getByTestId("week-add-block-rest-0"));
+    expect(screen.getByTestId("week-rest-block-input-0-2")).toHaveValue(60);
+  });
+
+  it("auto-scrolls tier-aware targets (Tier 2 circuit -> first exercise, Tier 1/3 -> active exercise) and yields on manual scroll", async () => {
+    const { sessionSteps } = await import("@/lib/session-timer");
+    const scrolledEls: HTMLElement[] = [];
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      scrolledEls.push(this as HTMLElement);
+    };
+
+    try {
+      const workout: Scheduled = {
+        id: "sched-tier-scroll",
+        name: "Tier Scroll Session",
+        category: "Strength",
+        date: "2026-12-28",
+        athleteId: sampleAthletes[0]!.id,
+        completed: false,
+        blocks: [
+          {
+            id: "blk-tier2-first",
+            title: "CIRCUIT",
+            blockType: "circuit",
+            exercise: "Back Squat",
+            percent: 75,
+            effort: "RPE 8",
+            roundInterval: 120,
+            sets: [
+              { reps: 5, weight: null, weightSource: null, done: false, interval: 0, workSeconds: 0 },
+            ],
+            subExercises: [
+              {
+                id: "ex-tier2-second",
+                kind: "exercise",
+                exercise: "RDL",
+                percent: null,
+                effort: "RPE 7",
+                sets: [
+                  { reps: 8, weight: null, weightSource: null, done: false, interval: 0, workSeconds: 0 },
+                ],
+              },
+            ],
+          },
+          {
+            id: "blk-tier1-first",
+            title: "PREP",
+            blockType: "list",
+            exercise: "Cat-Cow",
+            percent: null,
+            effort: "MP",
+            effortMode: "MP",
+            roundInterval: null,
+            sets: [
+              { reps: 1, weight: null, weightSource: null, done: false, interval: 30, intervalSec: 30, workSeconds: 0 },
+            ],
+            subExercises: [
+              {
+                id: "ex-tier1-second",
+                kind: "exercise",
+                exercise: "Dead Bug",
+                percent: null,
+                effort: "MP",
+                effortMode: "MP",
+                sets: [
+                  { reps: 1, weight: null, weightSource: null, done: false, interval: 30, intervalSec: 30, workSeconds: 0 },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const steps = sessionSteps(workout);
+      const { container, rerender } = render(
+        <SessionBlocks
+          workout={workout}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={0}
+          onChangeWorkout={() => undefined}
+        />,
+      );
+
+      // Tier 2 circuit -> scrolls to first exercise in block
+      expect(scrolledEls.at(-1)).toHaveAttribute("data-exercise-id", "blk-tier2-first");
+
+      // Tier 1 list second exercise -> scrolls to active exercise card (ex-tier1-second)
+      const tier1SecondIdx = steps.findIndex((s) => s.exerciseId === "ex-tier1-second");
+      scrolledEls.length = 0;
+      rerender(
+        <SessionBlocks
+          workout={workout}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={tier1SecondIdx}
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      expect(scrolledEls.at(-1)).toHaveAttribute("data-exercise-id", "ex-tier1-second");
+
+      // Manual scroll yields auto-scroll
+      scrolledEls.length = 0;
+      fireEvent.wheel(container.firstElementChild as Element);
+      rerender(
+        <SessionBlocks
+          workout={workout}
+          athlete={sampleAthletes[0]}
+          exercises={sampleExercises}
+          steps={steps}
+          activeStepIndex={0}
+          onChangeWorkout={() => undefined}
+        />,
+      );
+      expect(scrolledEls).toHaveLength(0);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });
+
 

@@ -23,7 +23,9 @@ import {
   Flame,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
   Menu,
+  MessageSquare,
   MoreHorizontal,
   Pencil,
   LogOut,
@@ -81,6 +83,13 @@ import { BlockLibraryView } from "@/components/block-library-view";
 import { PendingOneRmReviewsPanel } from "@/components/pending-reviews-panel";
 import { WorkoutBuilderPanel, type WorkoutDestination } from "@/components/workout-builder-panel";
 import { ProgramBuilderWorkspace } from "@/components/program-builder-views";
+import { CoachDashboardView } from "@/components/coach-dashboard-view";
+import { MessagingDashboard } from "@/components/messaging-dashboard";
+import { TrainingDashboard } from "@/components/training-dashboard";
+import {
+  fetchUnreadMessageCount,
+  subscribeToMessagesRealtime,
+} from "@/lib/supabase-messages";
 import {
   applyCompletedStepToWorkout,
   discardWorkoutSession,
@@ -119,7 +128,6 @@ import {
   type AssignedProgramBatch,
   type Athlete,
   type AthleteProgrammingStatus,
-  type AthleteProgrammingStatusKind,
   type Exercise,
   type Program,
   type SavedBlock,
@@ -137,18 +145,63 @@ export type Page =
   | "Exercises"
   | "Blocks"
   | "Reports"
+  | "Training"
+  | "Messages"
   | "Athlete companion"
   | "Settings";
-const navigation = [
-  { name: "Dashboard", path: "/", icon: LayoutDashboard },
-  { name: "Athletes", path: "/athletes", icon: Users },
-  { name: "Calendar", path: "/calendar", icon: CalendarDays },
+
+const programSubPages = new Set<Page>([
+  "Programs",
+  "Workouts",
+  "Blocks",
+  "Exercises",
+  "Calendar",
+  "Athletes",
+  "Reports",
+]);
+
+const primaryNavigation = [
+  { name: "Coach Dashboard", shortName: "Coach", path: "/", icon: LayoutDashboard, id: "coach" },
+  {
+    name: "Program Dashboard",
+    shortName: "Programs",
+    path: "/programs",
+    icon: ClipboardList,
+    id: "program",
+  },
+  {
+    name: "Training Dashboard",
+    shortName: "Training",
+    path: "/training",
+    icon: LayoutGrid,
+    id: "training",
+  },
+  {
+    name: "Messaging Dashboard",
+    shortName: "Messages",
+    path: "/messages",
+    icon: MessageSquare,
+    id: "messages",
+  },
+] as const;
+
+const programSubNav = [
   { name: "Programs", path: "/programs", icon: ClipboardList },
   { name: "Workouts", path: "/workouts", icon: Dumbbell },
-  { name: "Exercises", path: "/exercises", icon: BookOpen },
   { name: "Blocks", path: "/blocks", icon: Layers },
+  { name: "Exercises", path: "/exercises", icon: BookOpen },
+  { name: "Calendar", path: "/calendar", icon: CalendarDays },
+  { name: "Athletes", path: "/athletes", icon: Users },
   { name: "Reports", path: "/reports", icon: BarChart3 },
 ] as const;
+
+function isPrimaryNavActive(id: (typeof primaryNavigation)[number]["id"], page: Page): boolean {
+  if (id === "coach") return page === "Dashboard";
+  if (id === "program") return programSubPages.has(page);
+  if (id === "training") return page === "Training";
+  if (id === "messages") return page === "Messages";
+  return false;
+}
 
 export function TrainingApp({ page }: { page: Page }) {
   const auth = useAuth();
@@ -186,13 +239,14 @@ export function TrainingApp({ page }: { page: Page }) {
   const [landingAuthMode, setLandingAuthMode] = useState<"signin" | "signup">("signin");
   const [inviteQrOpen, setInviteQrOpen] = useState(false);
   const [enablingCoachFromProfile, setEnablingCoachFromProfile] = useState(false);
-  const [dashboardRosterFilter, setDashboardRosterFilter] = useState<
-    "all" | AthleteProgrammingStatusKind
-  >("all");
   const [bw, setBw] = useState("");
   const [clientToday, setClientToday] = useState<string | null>(null);
+  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
+  const [initialMessageAthleteId, setInitialMessageAthleteId] = useState<string | null>(null);
   const navigate = useNavigate();
   const athleteView = page === "Athlete companion";
+  const isAthleteOnly = auth.role === "athlete" || athleteView;
+  const showCoachNav = !isAthleteOnly;
   const effectiveSelectedAthlete = t.athletes.some((a) => a.id === selectedAthlete)
     ? selectedAthlete
     : (auth.user?.id && t.athletes.some((a) => a.id === auth.user?.id)
@@ -252,6 +306,36 @@ export function TrainingApp({ page }: { page: Page }) {
     if (window.location.hostname.startsWith("athlete.") && page === "Dashboard")
       void navigate({ to: "/athlete" });
   }, [navigate, page]);
+  useEffect(() => {
+    if (page !== "Messages" || typeof window === "undefined") {
+      setInitialMessageAthleteId(null);
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    setInitialMessageAthleteId(params.get("athlete"));
+  }, [page]);
+  useEffect(() => {
+    const userId = auth.user?.id;
+    if (!auth.isAuthenticated || !userId || isAthleteOnly) {
+      setUnreadMessageCount(0);
+      return;
+    }
+    let cancelled = false;
+    void fetchUnreadMessageCount(userId).then((count) => {
+      if (!cancelled) setUnreadMessageCount(count);
+    });
+    const unsubscribe = subscribeToMessagesRealtime((msg) => {
+      if (msg.sender_id !== userId && !msg.read_at) {
+        void fetchUnreadMessageCount(userId).then((count) => {
+          if (!cancelled) setUnreadMessageCount(count);
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [auth.isAuthenticated, auth.user?.id, isAthleteOnly]);
   const foundAthletes = t.athletes.filter((a) =>
     `${a.name} ${a.program} ${a.sport}`.toLowerCase().includes(query.toLowerCase()),
   );
@@ -261,25 +345,6 @@ export function TrainingApp({ page }: { page: Page }) {
     pendingReviews: t.pendingOneRmReviews,
     referenceDate: todayReference,
   });
-  const activeStatusAthletesCount = foundAthletes.filter(
-    (a) => todoQueues.athleteStatuses[a.id]?.status === "active",
-  ).length;
-  const noProgramFoundCount = foundAthletes.filter(
-    (a) => todoQueues.athleteStatuses[a.id]?.status === "no_program",
-  ).length;
-  const expiringSoonFoundCount = foundAthletes.filter(
-    (a) => todoQueues.athleteStatuses[a.id]?.status === "expiring_soon",
-  ).length;
-  const filteredDashboardAthletes =
-    dashboardRosterFilter === "all"
-      ? foundAthletes
-      : foundAthletes.filter(
-          (a) => todoQueues.athleteStatuses[a.id]?.status === dashboardRosterFilter,
-        );
-  const todayWorkouts = t.scheduled.filter((w) => w.date === todayIso).slice(0, 3);
-  const completion = t.scheduled.length
-    ? Math.round((t.scheduled.filter((w) => w.completed).length / t.scheduled.length) * 100)
-    : 0;
   const pendingReviewCount = todoQueues.pendingApprovals.length;
   const firstName = auth.profile?.fullName.trim().split(/\s+/)[0] || "Coach";
   const accountInitials = auth.profile
@@ -293,8 +358,8 @@ export function TrainingApp({ page }: { page: Page }) {
     : "CT";
   const pageTitles: Record<Page, { title: string; subtitle: string }> = {
     Dashboard: {
-      title: auth.isAuthenticated ? `Good afternoon, ${firstName}` : "Good afternoon, Coach",
-      subtitle: "A little structure. A lot of progress. Let’s get to work.",
+      title: "Coach Dashboard",
+      subtitle: "Action queues, client CRM, strict completion metrics, and projected MRR.",
     },
     Athletes: { title: "Your athletes", subtitle: "Individual goals. Shared progress." },
     Calendar: { title: "Training calendar", subtitle: "Every session, right where it belongs." },
@@ -308,6 +373,14 @@ export function TrainingApp({ page }: { page: Page }) {
     Reports: {
       title: "Projected vs. Completed Reports",
       subtitle: "Calibrated v2 workload, pillar balance, fatigue/fitness trends, and approvals.",
+    },
+    Training: {
+      title: "Training Dashboard",
+      subtitle: "Live weight-room runner for 1 to 4 athletes side-by-side.",
+    },
+    Messages: {
+      title: "Messaging Dashboard",
+      subtitle: "1-on-1 coach and athlete text messaging with real-time updates.",
     },
     "Athlete companion": {
       title: "Let’s put in the reps.",
@@ -505,40 +578,50 @@ export function TrainingApp({ page }: { page: Page }) {
         </div>
         <p className="nav-label">Workspace</p>
         <nav aria-label="Main navigation">
-          {auth.role === "athlete" || athleteView ? (
+          {isAthleteOnly ? (
             <Link
               to="/athlete"
               onClick={() => {
                 setMenu(false);
                 setProgramEditor(null);
               }}
-              className="nav-item"
+              className="nav-item active"
             >
               <Activity />
               <span>My training</span>
             </Link>
           ) : (
-            navigation.map((item) => (
-              <Link
-                key={item.path}
-                to={item.path}
-                onClick={() => {
-                  setMenu(false);
-                  setProgramEditor(null);
-                }}
-                className="nav-item"
-              >
-                <item.icon />
-                <span>{item.name}</span>
-                {item.name === "Athletes" && (
-                  <span className="nav-count">
-                    {pendingReviewCount > 0
-                      ? `${t.athletes.length} · ${pendingReviewCount}`
-                      : t.athletes.length}
-                  </span>
-                )}
-              </Link>
-            ))
+            primaryNavigation.map((item) => {
+              const active = isPrimaryNavActive(item.id, page);
+              return (
+                <Link
+                  key={item.path}
+                  to={item.path}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => {
+                    setMenu(false);
+                    setProgramEditor(null);
+                  }}
+                  className={`nav-item ${active ? "active" : ""}`}
+                >
+                  <item.icon />
+                  <span>{item.name}</span>
+                  {item.id === "coach" && pendingReviewCount > 0 && (
+                    <span className="nav-count" title="Pending 1RM reviews">
+                      {pendingReviewCount}
+                    </span>
+                  )}
+                  {item.id === "messages" && unreadMessageCount > 0 && (
+                    <span
+                      className="nav-count msg-unread-badge"
+                      data-testid="nav-messages-unread"
+                    >
+                      {unreadMessageCount}
+                    </span>
+                  )}
+                </Link>
+              );
+            })
           )}
         </nav>
         <div className="sidebar-foot">
@@ -610,7 +693,7 @@ export function TrainingApp({ page }: { page: Page }) {
         </div>
       </aside>
       {menu && <div className="fixed inset-0 z-10 bg-ink/30" onClick={() => setMenu(false)} />}
-      <div className="main-shell">
+      <div className={`main-shell ${showCoachNav ? "has-bottom-nav" : ""}`}>
         <header className="topbar">
           <div className="flex items-center gap-3">
             <Button
@@ -877,381 +960,63 @@ export function TrainingApp({ page }: { page: Page }) {
                 )}
               </div>
             </div>
+            {showCoachNav && programSubPages.has(page) && (
+              <nav
+                className="program-subnav"
+                aria-label="Program Dashboard sections"
+                data-testid="program-subnav"
+              >
+                {programSubNav.map((sub) => {
+                  const active = page === sub.name;
+                  return (
+                    <Link
+                      key={sub.path}
+                      to={sub.path}
+                      aria-current={active ? "page" : undefined}
+                      className={`program-subnav-item ${active ? "is-active" : ""}`}
+                    >
+                      <sub.icon size={13} />
+                      <span>{sub.name}</span>
+                      {sub.name === "Athletes" && (
+                        <span className="program-subnav-count tabular-nums">
+                          {t.athletes.length}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </nav>
+            )}
 
             {page === "Dashboard" && (
-              <>
-                <section className="hero">
-                  <img
-                    src={trainingPhotoUrl}
-                    alt="Athlete deadlifting in a strength training gym"
-                  />
-                  <div className="hero-content">
-                    <div className="hero-eyebrow">
-                      <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-                      BUILT FOR THE WORK
-                    </div>
-                    <h2>
-                      Better coaching.
-                      <br />
-                      Stronger athletes.
-                    </h2>
-                    <p>Keep your athletes moving forward, one rep at a time.</p>
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        setProgramEditor({ value: "new", tab: "build", stage: "setup" })
-                      }
-                    >
-                      Build a program
-                      <ArrowUpRight />
-                    </Button>
-                  </div>
-                  <span className="hero-tag">Consistency changes everything.</span>
-                </section>
-                <div className="stats-grid">
-                  <Stat
-                    icon={<Users size={15} />}
-                    label="Active athletes"
-                    value={`${t.athletes.length}`}
-                    note={
-                      <>
-                        <em>All active</em> in your workspace
-                      </>
-                    }
-                  />
-                  <Stat
-                    icon={<ClipboardList size={15} />}
-                    label="Active programs"
-                    value={`${t.programs.length}`}
-                    note={
-                      <>
-                        <em>{t.programs.reduce((s, p) => s + p.weeks, 0)} weeks</em> of programmed
-                        training
-                      </>
-                    }
-                  />
-                  <Stat
-                    icon={<CheckCheck size={15} />}
-                    label="Sessions completed"
-                    value={`${t.scheduled.filter((w) => w.completed).length}`}
-                    note={<>of {t.scheduled.length} scheduled sessions</>}
-                  />
-                  <Stat
-                    icon={<TrendingUp size={15} />}
-                    label="Completion rate"
-                    value={`${completion}%`}
-                    note={
-                      <>
-                        <em>Keep showing up</em> · all scheduled sessions
-                      </>
-                    }
-                  />
-                </div>
-                <section
-                  className="coach-todo-section"
-                  data-testid="coach-todo-queue"
-                  aria-label="Coach To-Do Queue"
-                >
-                  <SectionHeading
-                    title="Coach To-Do Queue"
-                    subtitle="Pending 1RM approvals and athletes who need programming attention."
-                    action={
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {todoQueues.pendingApprovals.length +
-                          todoQueues.noActiveProgram.length +
-                          todoQueues.expiringSoon.length}{" "}
-                        items
-                      </span>
-                    }
-                  />
-                  <div className="coach-todo-grid">
-                    <div className="coach-todo-card" data-testid="todo-bucket-1rm">
-                      <div className="coach-todo-card-head">
-                        <strong>Pending 1RM approvals</strong>
-                        <span className="coach-todo-count tabular-nums">
-                          {todoQueues.pendingApprovals.length}
-                        </span>
-                      </div>
-                      {todoQueues.pendingApprovals.length === 0 ? (
-                        <p className="coach-todo-empty">No pending 1RM approvals.</p>
-                      ) : (
-                        <ul className="coach-todo-list">
-                          {todoQueues.pendingApprovals.map((rev) => (
-                            <li key={rev.id} className="coach-todo-item">
-                              <span className="truncate">
-                                <strong>{rev.athleteName}</strong> · {rev.exercise} (
-                                {rev.proposedOneRM} {rev.unit})
-                              </span>
-                              <button
-                                type="button"
-                                className="coach-todo-link"
-                                onClick={() => {
-                                  document
-                                    .querySelector('[data-testid="pending-1rm-reviews-panel"]')
-                                    ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                                }}
-                              >
-                                Review
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-
-                    <div className="coach-todo-card" data-testid="todo-bucket-no-program">
-                      <div className="coach-todo-card-head">
-                        <strong>No active program</strong>
-                        <span className="coach-todo-count tabular-nums">
-                          {todoQueues.noActiveProgram.length}
-                        </span>
-                      </div>
-                      {todoQueues.noActiveProgram.length === 0 ? (
-                        <p className="coach-todo-empty">Every athlete has active sessions.</p>
-                      ) : (
-                        <ul className="coach-todo-list">
-                          {todoQueues.noActiveProgram.map((entry) => (
-                            <li key={entry.athleteId} className="coach-todo-item">
-                              <span className="truncate">{entry.label}</span>
-                              {t.programs[0] && (
-                                <button
-                                  type="button"
-                                  className="coach-todo-link"
-                                  onClick={() =>
-                                    setAssigning({
-                                      program: t.programs[0]!,
-                                      athleteId: entry.athleteId,
-                                    })
-                                  }
-                                >
-                                  Assign
-                                </button>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-
-                    <div className="coach-todo-card" data-testid="todo-bucket-expiring">
-                      <div className="coach-todo-card-head">
-                        <strong>&lt; 7 days left</strong>
-                        <span className="coach-todo-count tabular-nums">
-                          {todoQueues.expiringSoon.length}
-                        </span>
-                      </div>
-                      {todoQueues.expiringSoon.length === 0 ? (
-                        <p className="coach-todo-empty">No programs expiring within 7 days.</p>
-                      ) : (
-                        <ul className="coach-todo-list">
-                          {todoQueues.expiringSoon.map((entry) => (
-                            <li key={entry.athleteId} className="coach-todo-item">
-                              <span className="truncate">{entry.label}</span>
-                              {t.programs[0] && (
-                                <button
-                                  type="button"
-                                  className="coach-todo-link"
-                                  onClick={() =>
-                                    setAssigning({
-                                      program: t.programs[0]!,
-                                      athleteId: entry.athleteId,
-                                    })
-                                  }
-                                >
-                                  Extend
-                                </button>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  </div>
-                </section>
-                <PendingOneRmReviewsPanel
-                  reviews={t.pendingOneRmReviews}
-                  hideWhenEmpty
-                  onApprove={(reviewId, overrideOneRM) => {
-                    const review = t.pendingOneRmReviews.find((r) => r.id === reviewId);
-                    t.approveOneRmReview(reviewId, overrideOneRM);
-                    if (review) {
-                      const finalVal = overrideOneRM ?? review.proposedOneRM;
-                      showNotice(
-                        `Approved ${review.athleteName}'s ${review.exercise} 1RM (${Math.round(finalVal * 10) / 10} ${review.unit}).`,
-                      );
-                    }
-                  }}
-                  onDismiss={(reviewId) => {
-                    t.dismissOneRmReview(reviewId);
-                    showNotice("Dismissed 1RM review without changing saved maxes.");
-                  }}
-                />
-                <div className="dashboard-grid">
-                  <section>
-                    <SectionHeading
-                      title="Your athletes"
-                      subtitle="Full roster with programming status filters."
-                      action={
-                        <Button variant="ghost" size="sm" asChild>
-                          <Link to="/athletes">
-                            View all
-                            <ArrowRight />
-                          </Link>
-                        </Button>
-                      }
-                    />
-                    <div
-                      className="roster-filter-bar"
-                      role="group"
-                      aria-label="Filter dashboard athletes"
-                      data-testid="dashboard-roster-filters"
-                    >
-                      <button
-                        type="button"
-                        className={`roster-filter-btn ${dashboardRosterFilter === "all" ? "active" : ""}`}
-                        onClick={() => setDashboardRosterFilter("all")}
-                      >
-                        All ({foundAthletes.length})
-                      </button>
-                      <button
-                        type="button"
-                        className={`roster-filter-btn ${dashboardRosterFilter === "active" ? "active" : ""}`}
-                        onClick={() => setDashboardRosterFilter("active")}
-                      >
-                        Active ({activeStatusAthletesCount})
-                      </button>
-                      <button
-                        type="button"
-                        className={`roster-filter-btn ${dashboardRosterFilter === "no_program" ? "active" : ""}`}
-                        onClick={() => setDashboardRosterFilter("no_program")}
-                      >
-                        No active program ({noProgramFoundCount})
-                      </button>
-                      <button
-                        type="button"
-                        className={`roster-filter-btn ${dashboardRosterFilter === "expiring_soon" ? "active" : ""}`}
-                        onClick={() => setDashboardRosterFilter("expiring_soon")}
-                      >
-                        &lt; 7 days left ({expiringSoonFoundCount})
-                      </button>
-                    </div>
-                    <AthleteTable
-                      athletes={filteredDashboardAthletes}
-                      onEdit={setAthleteEditor}
-                      scheduled={t.scheduled}
-                      referenceDate={todayReference}
-                      athleteStatuses={todoQueues.athleteStatuses}
-                      compact
-                    />
-                    <div className="table-footer">
-                      Showing {filteredDashboardAthletes.length} of {t.athletes.length} athletes
-                    </div>
-                  </section>
-                  <section>
-                    <SectionHeading
-                      title="Upcoming sessions"
-                      subtitle={format(todayReference, "EEEE, MMMM d")}
-                      action={
-                        <Button variant="ghost" size="icon" title="View calendar" asChild>
-                          <Link to="/calendar">
-                            <CalendarDays />
-                          </Link>
-                        </Button>
-                      }
-                    />
-                    {todayWorkouts.length > 0 ? (
-                      <div className="schedule-list">
-                        {todayWorkouts.map((w, i) => (
-                          <div key={w.id} className="schedule-item">
-                            <span className="schedule-time">
-                              {["8:00 AM", "10:00 AM", "4:30 PM"][i]}
-                            </span>
-                            <span className="schedule-line" />
-                            <div>
-                              <strong>{w.name}</strong>
-                              <small>
-                                {t.athletes.find((a) => a.id === w.athleteId)?.name} ·{" "}
-                                {w.blocks.length} exercises
-                              </small>
-                            </div>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="schedule-end"
-                              title={`Open ${w.name}`}
-                              onClick={() => setSession(structuredClone(w))}
-                            >
-                              <ChevronRight />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="empty-state" data-testid="dashboard-upcoming-empty">
-                        <CalendarDays />
-                        <h3>No workouts scheduled today</h3>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Assign a program or check the calendar for upcoming sessions.
-                        </p>
-                      </div>
-                    )}
-                    <Button variant="outline" className="w-full mt-3" size="sm" asChild>
-                      <Link to="/calendar">
-                        Open calendar
-                        <ArrowRight />
-                      </Link>
-                    </Button>
-                  </section>
-                </div>
-                <section className="lower-heading">
-                  <SectionHeading
-                    title="Your program library"
-                    subtitle="Good programming starts with a solid foundation."
-                    action={
-                      <Button variant="ghost" size="sm" asChild>
-                        <Link to="/programs">
-                          View library
-                          <ArrowRight />
-                        </Link>
-                      </Button>
-                    }
-                  />
-                  {t.programs.length > 0 ? (
-                    <div className="program-grid">
-                      {t.programs.slice(0, 3).map((p) => (
-                        <ProgramCard
-                          key={p.id}
-                          program={p}
-                          onEdit={() =>
-                            setProgramEditor({ value: p, tab: "build", stage: "builder" })
-                          }
-                          onZoom={() =>
-                            setProgramEditor({ value: p, tab: "zoom", stage: "builder" })
-                          }
-                          onAssign={() => setAssigning({ program: p })}
-                        />
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="empty-state">
-                      <ClipboardList />
-                      <h3>No programs yet</h3>
-                      <p className="text-xs text-muted-foreground mt-1 mb-3">
-                        Build your first mesocycle to start assigning training.
-                      </p>
-                      <Button
-                        size="sm"
-                        onClick={() =>
-                          setProgramEditor({ value: "new", tab: "build", stage: "setup" })
-                        }
-                      >
-                        <Plus />
-                        Build a program
-                      </Button>
-                    </div>
-                  )}
-                </section>
-              </>
+              <CoachDashboardView
+                athletes={t.athletes}
+                scheduled={t.scheduled}
+                programs={t.programs}
+                pendingReviews={t.pendingOneRmReviews}
+                exercises={t.exercises}
+                searchQuery={query}
+                referenceDate={todayReference}
+                onChangeSearchQuery={setQuery}
+                onUpdateAthlete={t.saveAthlete}
+                onEditAthleteModal={setAthleteEditor}
+                onAssignProgram={(program, athleteId) => setAssigning({ program, athleteId })}
+                onApproveReview={(reviewId, overrideOneRM) => {
+                  const review = t.pendingOneRmReviews.find((r) => r.id === reviewId);
+                  t.approveOneRmReview(reviewId, overrideOneRM);
+                  if (review) {
+                    const finalVal = overrideOneRM ?? review.proposedOneRM;
+                    showNotice(
+                      `Approved ${review.athleteName}'s ${review.exercise} 1RM (${Math.round(finalVal * 10) / 10} ${review.unit}).`,
+                    );
+                  }
+                }}
+                onRejectReview={(reviewId) => {
+                  t.dismissOneRmReview(reviewId);
+                  showNotice("Rejected 1RM review without changing saved maxes.");
+                }}
+                onNotice={showNotice}
+              />
             )}
 
             {page === "Athletes" && (
@@ -1384,6 +1149,22 @@ export function TrainingApp({ page }: { page: Page }) {
             )}
             {page === "Reports" && (
               <CoachReportsView today={clientToday ?? "2026-11-25"} onNotice={showNotice} />
+            )}
+            {page === "Training" && (
+              <TrainingDashboard
+                athletes={t.athletes}
+                todayIso={todayIso}
+                onNotice={showNotice}
+              />
+            )}
+            {page === "Messages" && (
+              <MessagingDashboard
+                currentUserId={auth.user?.id ?? null}
+                athletes={t.athletes}
+                initialAthleteId={initialMessageAthleteId}
+                onUnreadCountChange={setUnreadMessageCount}
+                onNotice={showNotice}
+              />
             )}
 
             {(page === "Calendar" || athleteView) && (
@@ -1823,6 +1604,37 @@ export function TrainingApp({ page }: { page: Page }) {
           </main>
         )}
       </div>
+      {showCoachNav && (
+        <nav
+          className="mobile-bottom-nav"
+          aria-label="Primary mobile navigation"
+          data-testid="mobile-bottom-nav"
+        >
+          {primaryNavigation.map((item) => {
+            const active = isPrimaryNavActive(item.id, page);
+            return (
+              <Link
+                key={item.path}
+                to={item.path}
+                aria-current={active ? "page" : undefined}
+                onClick={() => {
+                  setMenu(false);
+                  setProgramEditor(null);
+                }}
+                className={`mobile-bottom-nav-item ${active ? "is-active" : ""}`}
+              >
+                <span className="mobile-bottom-nav-icon">
+                  <item.icon size={18} />
+                  {item.id === "messages" && unreadMessageCount > 0 && (
+                    <span className="mobile-bottom-nav-badge">{unreadMessageCount}</span>
+                  )}
+                </span>
+                <span>{item.shortName}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
       {notice && (
         <div
           role={notice.tone === "error" ? "alert" : "status"}
@@ -2049,47 +1861,6 @@ export function TrainingApp({ page }: { page: Page }) {
 function Avatar({ athlete }: { athlete: Athlete | undefined }) {
   return <div className={`avatar ${athlete?.color ?? "mint"}`}>{athlete?.initials ?? "CT"}</div>;
 }
-function Stat({
-  icon,
-  label,
-  value,
-  note,
-}: {
-  icon: ReactNode;
-  label: string;
-  value: string;
-  note: ReactNode;
-}) {
-  return (
-    <div className="stat">
-      <div className="stat-top">
-        <span>{label}</span>
-        <div className="stat-icon">{icon}</div>
-      </div>
-      <div className="stat-value">{value}</div>
-      <p className="stat-note">{note}</p>
-    </div>
-  );
-}
-function SectionHeading({
-  title,
-  subtitle,
-  action,
-}: {
-  title: string;
-  subtitle: string;
-  action: ReactNode;
-}) {
-  return (
-    <div className="section-heading">
-      <div>
-        <h2>{title}</h2>
-        <p>{subtitle}</p>
-      </div>
-      {action}
-    </div>
-  );
-}
 function SearchField({
   query,
   onChange,
@@ -2193,15 +1964,28 @@ function AthleteTable({
                   </div>
                 </td>
                 <td>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    title={`Edit athlete: ${a.name}`}
-                    aria-label={`Edit athlete: ${a.name}`}
-                    onClick={() => onEdit(structuredClone(a))}
-                  >
-                    <Pencil />
-                  </Button>
+                  <div className="inline-flex items-center justify-end gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      title={`Message ${a.name}`}
+                      aria-label={`Message ${a.name}`}
+                      asChild
+                    >
+                      <Link to="/messages" search={{ athlete: a.id }}>
+                        <MessageSquare size={15} />
+                      </Link>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      title={`Edit athlete: ${a.name}`}
+                      aria-label={`Edit athlete: ${a.name}`}
+                      onClick={() => onEdit(structuredClone(a))}
+                    >
+                      <Pencil />
+                    </Button>
+                  </div>
                 </td>
               </tr>
             );
@@ -2519,6 +2303,14 @@ function AthleteEditor({
           ))}
         </div>
         <div className="form-actions">
+          {!isNew && (
+            <Button type="button" variant="outline" asChild className="mr-auto">
+              <Link to="/messages" search={{ athlete: form.id }} onClick={onClose}>
+                <MessageSquare size={14} />
+                Messages
+              </Link>
+            </Button>
+          )}
           <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>

@@ -2,10 +2,12 @@ import { format } from 'date-fns';
 import {
   blockDisplayName,
   blockInBlockRestSeconds,
+  blockItems,
   blockWorkItems,
   exerciseMax,
   isListBlock,
   isRestBlock,
+  isRestBlockItem,
   resolveSideLabels,
   resolveSideMode,
   resolveSideWorkSeconds,
@@ -44,6 +46,7 @@ export type SessionStep = {
   roundIndex: number;
   exerciseId?: string;
   exerciseName?: string;
+  restItemId?: string;
   setIndex?: number;
   label: string;
   intervalKind: IntervalKind;
@@ -247,6 +250,52 @@ export function resolveEarlyScrollTargetId(
   }
   return nextExerciseId;
 }
+
+export type AutoScrollTarget =
+  | { kind: 'exercise'; blockIndex: number; exerciseId: string }
+  | { kind: 'rest-item'; blockIndex: number; restItemId: string }
+  | { kind: 'rest-banner'; blockIndex: number; stepIndex: number }
+  | null;
+
+export function resolveAutoScrollTarget(
+  workout: Workout,
+  steps: readonly SessionStep[],
+  activeStepIndex: number,
+): AutoScrollTarget {
+  const activeStep = steps[activeStepIndex];
+  if (!activeStep) return null;
+  const block = workout.blocks[activeStep.blockIndex];
+  if (!block) return null;
+  if (activeStep.intervalKind === 'rest') {
+    if (activeStep.restItemId) {
+      return {
+        kind: 'rest-item',
+        blockIndex: activeStep.blockIndex,
+        restItemId: activeStep.restItemId,
+      };
+    }
+    return {
+      kind: 'rest-banner',
+      blockIndex: activeStep.blockIndex,
+      stepIndex: activeStep.index,
+    };
+  }
+  const workItems = blockWorkItems(block);
+  const firstWorkItem = workItems[0];
+  const resolved = resolveBlockTimer(block);
+  // Tier 2 (block-scoped, e.g. Circuit roundInterval): scroll to first exercise in that block.
+  if (resolved.reason === 'block_interval' || activeStep.intervalKind === 'block') {
+    return firstWorkItem
+      ? { kind: 'exercise', blockIndex: activeStep.blockIndex, exerciseId: firstWorkItem.id }
+      : null;
+  }
+  // Tier 1 (exercise-scoped) or Tier 3 (count-up fallback): scroll to active exercise card.
+  const targetId = activeStep.exerciseId ?? firstWorkItem?.id;
+  return targetId
+    ? { kind: 'exercise', blockIndex: activeStep.blockIndex, exerciseId: targetId }
+    : null;
+}
+
 function stepDurationSeconds(step: Pick<SessionStep, 'intervalKind' | 'timerMode' | 'baseSeconds' | 'workSeconds' | 'workIncludedInBase'>): number {
   if (step.intervalKind === 'block' || step.intervalKind === 'rest' || step.timerMode === 'work_rest' || step.workIncludedInBase) {
     return Math.max(0, step.baseSeconds);
@@ -283,7 +332,25 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
   const inBlockRest = timerDisabled ? 0 : blockInBlockRestSeconds(block);
   const displayName = blockDisplayName(block);
   if (isList) {
-    for (const item of workItems) {
+    for (const item of blockItems(block)) {
+      if (isRestBlockItem(item)) {
+        if (!timerDisabled) {
+          const restSec = Math.max(0, item.restSeconds ?? 30);
+          if (restSec > 0) {
+            steps.push({
+              blockIndex,
+              blockId: block.id,
+              roundIndex: -1,
+              restItemId: item.id,
+              label: 'Rest',
+              intervalKind: 'rest',
+              baseSeconds: restSec,
+              workSeconds: 0,
+            });
+          }
+        }
+        continue;
+      }
       item.sets.forEach((set, setIndex) => {
         const activeWorkSeconds = Math.max(0, set.workIntervalSec ?? set.workSeconds ?? 0);
         const setRestSec = Math.max(0, set.restIntervalSec ?? 0);
@@ -343,17 +410,6 @@ function buildBlockSteps(block: Block, blockIndex: number, totalBlocks: number):
           ...(workIncludedInBase ? { workIncludedInBase: true } : {}),
           ...(sideSegments && sideSegments.length > 0 ? { sideSegments } : {}),
         });
-      });
-    }
-    if (inBlockRest > 0) {
-      steps.push({
-        blockIndex,
-        blockId: block.id,
-        roundIndex: -1,
-        label: 'Rest',
-        intervalKind: 'rest',
-        baseSeconds: inBlockRest,
-        workSeconds: 0,
       });
     }
     const transitionRest =
@@ -661,6 +717,20 @@ export function computeWorkoutDurationSec(
   );
 }
 
+export function computeOutsideBlockRestSec(workout: Workout): number {
+  return workout.blocks.reduce((total, block, idx) => {
+    if (isRestBlock(block)) {
+      return total + Math.max(5, block.restSeconds ?? 60);
+    }
+    const isLast = idx === workout.blocks.length - 1;
+    const transition =
+      !isLast && block.restAfterSeconds && block.restAfterSeconds > 0
+        ? block.restAfterSeconds
+        : 0;
+    return total + transition;
+  }, 0);
+}
+
 export function estimateBlockSeconds(block: Block, options?: BlockDurationOptions): number {
   return computeBlockDurationSec(block, options);
 }
@@ -745,14 +815,20 @@ export function buildIntervalQueue(workout: Workout): TimerSegment[] {
     const inBlockRest = block.timerEnabled === false ? 0 : blockInBlockRestSeconds(block);
 
     if (isList) {
-      for (const item of workItems) {
+      for (const item of blockItems(block)) {
+        if (isRestBlockItem(item)) {
+          if (block.timerEnabled !== false) {
+            const restSec = Math.max(0, item.restSeconds ?? 30);
+            if (restSec > 0) {
+              queue.push({ label: 'Rest', phase: 'Rest', seconds: restSec });
+            }
+          }
+          continue;
+        }
         item.sets.forEach((set, sIdx) => {
           const built = buildSetSideSegments(item, set, { roundLabel: `Set ${sIdx + 1}`, setIndex: sIdx });
           if (built.segments.length > 0) queue.push(...built.segments);
         });
-      }
-      if (inBlockRest > 0) {
-        queue.push({ label: 'Rest', phase: 'Rest', seconds: inBlockRest });
       }
     } else {
       const roundCount = Math.max(0, ...workItems.map((it) => it.sets.length));

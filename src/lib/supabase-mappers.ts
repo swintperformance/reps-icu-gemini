@@ -75,6 +75,12 @@ export interface SupabaseProfileRow {
   weight_unit: string | null;
   weight_rounding_increment: number | string | null;
   personal_tolerance_threshold: number | string | null;
+  phone?: string | null;
+  crm_notes?: string | null;
+  is_active?: boolean | null;
+  membership_tier_id?: string | null;
+  created_at?: string | null;
+  reactivated_at?: string | null;
 }
 
 export interface SupabaseProgramTemplateRow {
@@ -363,6 +369,13 @@ export function mapProfileRowToAthlete(
     program: activeProgramName,
     maxes,
     color: "mint",
+    email: row.email ?? "",
+    phone: row.phone ?? "",
+    crmNotes: row.crm_notes ?? "",
+    isActive: row.is_active !== false,
+    membershipTierId: row.membership_tier_id ?? null,
+    createdAt: row.created_at ?? null,
+    reactivatedAt: row.reactivated_at ?? null,
   };
 }
 

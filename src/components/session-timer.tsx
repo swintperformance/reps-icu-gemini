@@ -262,7 +262,6 @@ export function SessionTimer({
       : activeStep
         ? formatCountUpClock(elapsed.phase)
         : 'Ready';
-  const showInlineNext = isListActive && !isFinished && !isPaused && Boolean(activeStep);
 
   return (
     <section
@@ -297,18 +296,6 @@ export function SessionTimer({
             >
               {rightClockText}
             </strong>
-            {showInlineNext && (
-              <Button
-                variant="ghost"
-                type="button"
-                className="timer-next-inline"
-                aria-label="Next step"
-                onClick={handleNext}
-              >
-                Next
-                <ChevronRight size={14} />
-              </Button>
-            )}
           </div>
         </div>
       </div>
@@ -355,7 +342,7 @@ export function SessionTimer({
       )}
 
       {!isFinished && !isPaused && (
-        <div className="timer-controls">
+        <div className="timer-controls" data-testid="timer-controls-bar">
           <Button
             variant="ghost"
             type="button"
@@ -377,8 +364,14 @@ export function SessionTimer({
               +30s
             </Button>
           )}
-          {!showInlineNext && activeStep && (
-            <Button variant="ghost" type="button" className="timer-pill" aria-label="Next step" onClick={handleNext}>
+          {activeStep && (
+            <Button
+              variant="ghost"
+              type="button"
+              className="timer-pill"
+              aria-label="Next step"
+              onClick={handleNext}
+            >
               Next
               <ChevronRight size={16} />
             </Button>

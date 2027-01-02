@@ -5,7 +5,7 @@ import { AuthProvider } from '@/components/auth-context';
 import { SessionTimer } from '@/components/session-timer';
 import { TrainingProvider } from '@/components/training-context';
 import { computeWorkoutDurationSec, sessionClock, sessionSteps } from '@/lib/session-timer';
-import { assignProgram, sampleAthletes, samplePrograms } from '@/lib/training';
+import { assignProgram, sampleAthletes, samplePrograms, type Scheduled } from '@/lib/training';
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-router')>();
@@ -228,13 +228,19 @@ describe('Pause menu during active workout', () => {
     );
 
     const rightControls = screen.getByTestId('timer-right-controls');
+    const controlsBar = screen.getByTestId('timer-controls-bar');
     const sideBadge = screen.getByTestId('interval-side-badge');
     const clockEl = screen.getByTestId('interval-clock');
+    const pauseBtn = screen.getByRole('button', { name: 'Pause interval' });
+    const add30Btn = screen.getByRole('button', { name: 'Add 30 seconds' });
     const nextBtn = screen.getByRole('button', { name: 'Next step' });
-    // Badge, timer readout, and Next button all live inside the single non-wrapping right row
+    // Badge and timer readout stay cleanly in the top-right row; Next aligns with Pause and +30s on the control bar
     expect(rightControls).toContainElement(sideBadge);
     expect(rightControls).toContainElement(clockEl);
-    expect(rightControls).toContainElement(nextBtn);
+    expect(rightControls).not.toContainElement(nextBtn);
+    expect(controlsBar).toContainElement(pauseBtn);
+    expect(controlsBar).toContainElement(add30Btn);
+    expect(controlsBar).toContainElement(nextBtn);
     expect(sideBadge).toHaveTextContent('Right');
     expect(clockEl).toHaveTextContent('00:20');
     expect(screen.getByTestId('interval-mode')).toHaveTextContent('Work');
@@ -582,5 +588,76 @@ describe('Pause menu during active workout', () => {
     expect(clockEl).toHaveTextContent('00:01');
     expect(clockEl).toHaveClass('timer-countdown-final');
     expect(onEarlyScrollTarget.mock.calls.filter((c) => c[0] === 'ex-second').length).toBe(1);
+  });
+
+  it('plays Rest steps with Rest phase label, +30s countdown sync, and red 3-2-1 cue', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+    const restWorkout: Scheduled = {
+      id: 'w-rest-cue',
+      name: 'Rest Cue Test',
+      category: 'Movement',
+      date: '2026-12-28',
+      athleteId: '1',
+      completed: false,
+      blocks: [
+        {
+          id: 'blk-rest-1',
+          kind: 'rest',
+          restSeconds: 10,
+          title: 'Rest',
+          exercise: 'Rest',
+          percent: null,
+          effort: 'Rest',
+          roundInterval: null,
+          sets: [],
+        },
+        {
+          id: 'blk-after',
+          blockType: 'list',
+          exercise: 'Dead Bug',
+          percent: null,
+          effort: 'MP',
+          effortMode: 'MP',
+          roundInterval: null,
+          sets: [
+            { reps: 1, weight: null, weightSource: null, done: false, interval: 20, intervalSec: 20, workSeconds: 0 },
+          ],
+        },
+      ],
+    };
+
+    const steps = sessionSteps(restWorkout);
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <TrainingProvider>
+            <SessionTimer
+              workout={restWorkout}
+              steps={steps}
+              activeStep={steps[0]}
+              onCompleteSteps={vi.fn()}
+            />
+          </TrainingProvider>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId('interval-mode')).toHaveTextContent('Rest');
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:10');
+    expect(screen.getByTestId('session-total')).toHaveTextContent('00:30');
+
+    // +30s adds 30s to both Rest countdown and Session countdown
+    fireEvent.click(screen.getByRole('button', { name: 'Add 30 seconds' }));
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:40');
+    expect(screen.getByTestId('session-total')).toHaveTextContent('01:00');
+
+    // Advance to 3s remaining -> red cue
+    act(() => {
+      vi.advanceTimersByTime(37_000);
+    });
+    expect(screen.getByTestId('interval-clock')).toHaveTextContent('00:03');
+    expect(screen.getByTestId('interval-clock')).toHaveClass('timer-countdown-final');
   });
 });

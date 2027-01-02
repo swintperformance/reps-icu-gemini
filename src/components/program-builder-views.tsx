@@ -11,6 +11,7 @@ import {
   Copy,
   GripVertical,
   Pencil,
+  Plus,
   Timer,
   Trash2,
   X,
@@ -70,6 +71,7 @@ import {
   moveWorkoutBlock,
   newBlock,
   newRestBlock,
+  newRestSubExercise,
   newSubExercise,
   normalizeBlockType,
   normalizeExercise,
@@ -1605,10 +1607,29 @@ export function ProgramBuilderWorkspace({
                     <Clock size={12} />
                     <span className="font-semibold">Rest</span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="tabular-nums font-bold">
-                      {restSec < 60 ? `${restSec}s` : sessionClock(restSec)}
-                    </span>
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex items-center gap-1">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        enterKeyHint="done"
+                        autoComplete="off"
+                        min={5}
+                        step={5}
+                        aria-label={`Rest block ${bIdx + 1} seconds ${ctx.labelSuffix}`}
+                        data-testid={`${ctx.scopePrefix}-rest-block-input-${entry.index}-${bIdx}`}
+                        className="coach-prog-cell-input w-14 text-center tabular-nums"
+                        value={restSec}
+                        onChange={(e) => {
+                          const nextSec = Math.max(5, Number(e.target.value) || 30);
+                          updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
+                            ...b,
+                            restSeconds: nextSec,
+                          }));
+                        }}
+                      />
+                      <span className="text-[10px] text-muted-foreground">s</span>
+                    </div>
                     <button
                       type="button"
                       className="coach-icon-btn"
@@ -1913,11 +1934,48 @@ export function ProgramBuilderWorkspace({
                     if (isRestBlockItem(item)) {
                       const sec = Math.max(5, item.restSeconds ?? 30);
                       return (
-                        <div key={item.id} className="coach-prog-inblock-rest">
-                          <span>Rest</span>
-                          <span className="tabular-nums font-semibold">
-                            {sec < 60 ? `${sec}s` : sessionClock(sec)}
+                        <div
+                          key={item.id}
+                          className="coach-prog-inblock-rest"
+                          data-testid={`${ctx.scopePrefix}-inblock-rest-${entry.index}-${bIdx}-${itemIdx}`}
+                          data-item-kind="rest"
+                        >
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <Clock size={10} />
+                            Rest
                           </span>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              enterKeyHint="done"
+                              autoComplete="off"
+                              min={5}
+                              step={5}
+                              aria-label={`Block ${bIdx + 1} rest item ${itemIdx + 1} seconds ${ctx.labelSuffix}`}
+                              className="coach-prog-cell-input w-14 text-center tabular-nums"
+                              value={sec}
+                              onChange={(e) => {
+                                const nextSec = Math.max(5, Number(e.target.value) || 15);
+                                const subIdx = itemIdx - 1;
+                                updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
+                                  ...b,
+                                  subExercises: (b.subExercises ?? []).map((s, idx) =>
+                                    idx === subIdx ? { ...s, restSeconds: nextSec } : s,
+                                  ),
+                                }));
+                              }}
+                            />
+                            <span className="text-[10px] text-muted-foreground">s</span>
+                            <button
+                              type="button"
+                              className="coach-icon-btn"
+                              aria-label={`Remove rest item ${itemIdx + 1} from block ${bIdx + 1} ${ctx.labelSuffix}`}
+                              onClick={() => removeExerciseFromEntry(entry.index, bIdx, itemIdx)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
                         </div>
                       );
                     }
@@ -2688,26 +2746,62 @@ export function ProgramBuilderWorkspace({
                         onBack={() => setInlineAdder(null)}
                       />
                     ) : (
-                      <button
-                        type="button"
-                        className="coach-action-btn"
-                        onClick={() =>
-                          setInlineAdder({
-                            mode: "exercise",
-                            dayOffset: entry.day,
-                            entryIndex: entry.index,
-                            blockIndex: bIdx,
-                            scopeKey: `${ctx.scopePrefix}-block-${entry.index}-${bIdx}`,
-                          })
-                        }
-                      >
-                        + Exercise
-                      </button>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          className="coach-action-btn"
+                          onClick={() =>
+                            setInlineAdder({
+                              mode: "exercise",
+                              dayOffset: entry.day,
+                              entryIndex: entry.index,
+                              blockIndex: bIdx,
+                              scopeKey: `${ctx.scopePrefix}-block-${entry.index}-${bIdx}`,
+                            })
+                          }
+                        >
+                          + Exercise
+                        </button>
+                        <button
+                          type="button"
+                          className="coach-action-btn"
+                          aria-label={`Add rest to ${blockTitle} ${ctx.labelSuffix}`}
+                          data-testid={`${ctx.scopePrefix}-add-rest-${entry.index}-${bIdx}`}
+                          onClick={() =>
+                            updateBlockInEntry(entry.index, entry.day, bIdx, (b) => ({
+                              ...b,
+                              subExercises: [...(b.subExercises ?? []), newRestSubExercise(30)],
+                            }))
+                          }
+                        >
+                          + Rest
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
               </div>
               {renderAdjacentDropSlot(bIdx + 1)}
+              {bIdx < displayWorkout.blocks.length - 1 &&
+                !isRestBlock(block) &&
+                !isRestBlock(displayWorkout.blocks[bIdx + 1]!) && (
+                  <div
+                    className="builder-rest-divider"
+                    data-testid={`${ctx.scopePrefix}-rest-divider-${entry.index}-${bIdx}`}
+                  >
+                    <button
+                      type="button"
+                      className="builder-rest-divider-btn"
+                      aria-label={`Insert rest between block ${bIdx + 1} and block ${bIdx + 2} ${ctx.labelSuffix}`}
+                      onClick={() =>
+                        appendBlockToDay(entry.day, newRestBlock(60, "Rest"), entry.index, bIdx)
+                      }
+                    >
+                      <Plus size={10} />
+                      Rest
+                    </button>
+                  </div>
+                )}
             </div>
           );
         })}
@@ -2765,6 +2859,17 @@ export function ProgramBuilderWorkspace({
                 }
               >
                 + Exercise
+              </button>
+              <button
+                type="button"
+                className="coach-action-btn"
+                data-testid={`${ctx.scopePrefix}-add-block-rest-${entry.index}`}
+                aria-label={`Add block rest ${ctx.labelSuffix}`}
+                onClick={() =>
+                  appendBlockToDay(entry.day, newRestBlock(60, "Rest"), entry.index)
+                }
+              >
+                + Block Rest
               </button>
             </div>
           )}

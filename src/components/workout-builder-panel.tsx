@@ -66,6 +66,8 @@ import {
   moveExerciseWithinWorkout,
   moveWorkoutBlock,
   newBlock,
+  newRestBlock,
+  newRestSubExercise,
   newSubExercise,
   normalizeBlockType,
   normalizeExercise,
@@ -2441,7 +2443,7 @@ function StructuredBlockCard({
         }}
       >
         <div className="builder-rest-block-row">
-          <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
               draggable
@@ -2451,73 +2453,40 @@ function StructuredBlockCard({
               onDragStart={(e) => onStartDrag({ kind: "block", blockIndex: index }, e)}
               onDragEnd={onEndDrag}
             >
-              <GripVertical size={15} />
+              <GripVertical size={14} />
             </button>
             <span className="builder-rest-pill">
-              <Clock size={12} />
-              REST BLOCK
+              <Clock size={11} />
+              Rest
             </span>
-            <input
-              type="number"
-              inputMode="numeric"
-              enterKeyHint="done"
-              autoComplete="off"
-              min="5"
-              step="5"
-              aria-label={`Rest block ${index + 1} seconds`}
-              className="input h-8 w-24 text-[11px] tabular-nums"
-              value={restSec}
-              onChange={(e) =>
-                onChange({ ...block, restSeconds: Math.max(5, Number(e.target.value) || 30) })
-              }
-            />
-            <div className="flex items-center gap-1 flex-wrap">
-              {[30, 45, 60, 90, 120].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`builder-preset-btn tabular-nums ${restSec === preset ? "active" : ""}`}
-                  onClick={() => onChange({ ...block, restSeconds: preset })}
-                >
-                  {preset < 60 ? `${preset}s` : sessionClock(preset)}
-                </button>
-              ))}
+            <div className="inline-flex items-center gap-1">
+              <input
+                type="number"
+                inputMode="numeric"
+                enterKeyHint="done"
+                autoComplete="off"
+                min="5"
+                step="5"
+                aria-label={`Rest block ${index + 1} seconds`}
+                className="input h-7 w-20 text-[11px] tabular-nums"
+                value={restSec}
+                onChange={(e) =>
+                  onChange({ ...block, restSeconds: Math.max(5, Number(e.target.value) || 30) })
+                }
+              />
+              <span className="text-[11px] text-muted-foreground">s</span>
             </div>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7"
-              disabled={index === 0}
-              aria-label={`Move block ${index + 1} up`}
-              onClick={() => onMoveBlock(index, index - 1)}
-            >
-              <ArrowUp size={13} />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7"
-              disabled={index >= totalBlocks - 1}
-              aria-label={`Move block ${index + 1} down`}
-              onClick={() => onMoveBlock(index, index + 1)}
-            >
-              <ArrowDown size={13} />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7"
-              type="button"
-              aria-label={`Remove block ${index + 1}`}
-              onClick={onRemove}
-            >
-              <Trash2 size={13} />
-            </Button>
-          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            type="button"
+            aria-label={`Remove block ${index + 1}`}
+            onClick={onRemove}
+          >
+            <Trash2 size={13} />
+          </Button>
         </div>
       </section>
     );
@@ -3070,43 +3039,26 @@ function StructuredBlockCard({
                     <Clock size={11} />
                     Rest
                   </span>
-                  <input
-                    type="number"
-                    min="5"
-                    step="5"
-                    aria-label={`Block ${index + 1} rest slot ${itemIdx + 1} seconds`}
-                    className="input h-7 w-20 text-[11px] tabular-nums"
-                    value={slotSec}
-                    onChange={(e) => {
-                      const nextSec = Math.max(5, Number(e.target.value) || 15);
-                      const subIdx = itemIdx - 1;
-                      onChange({
-                        ...block,
-                        subExercises: subs.map((s, idx) =>
-                          idx === subIdx ? { ...s, restSeconds: nextSec } : s,
-                        ),
-                      });
-                    }}
-                  />
-                  <div className="flex items-center gap-1">
-                    {[15, 30, 45, 60].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        className={`builder-preset-btn tabular-nums ${slotSec === preset ? "active" : ""}`}
-                        onClick={() => {
-                          const subIdx = itemIdx - 1;
-                          onChange({
-                            ...block,
-                            subExercises: subs.map((s, idx) =>
-                              idx === subIdx ? { ...s, restSeconds: preset } : s,
-                            ),
-                          });
-                        }}
-                      >
-                        {preset}s
-                      </button>
-                    ))}
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      type="number"
+                      min="5"
+                      step="5"
+                      aria-label={`Block ${index + 1} rest slot ${itemIdx + 1} seconds`}
+                      className="input h-7 w-20 text-[11px] tabular-nums"
+                      value={slotSec}
+                      onChange={(e) => {
+                        const nextSec = Math.max(5, Number(e.target.value) || 15);
+                        const subIdx = itemIdx - 1;
+                        onChange({
+                          ...block,
+                          subExercises: subs.map((s, idx) =>
+                            idx === subIdx ? { ...s, restSeconds: nextSec } : s,
+                          ),
+                        });
+                      }}
+                    />
+                    <span className="text-[11px] text-muted-foreground">s</span>
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
@@ -3205,6 +3157,22 @@ function StructuredBlockCard({
           />
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="outline"
+            type="button"
+            size="sm"
+            aria-label={`Add rest to block ${index + 1}`}
+            data-testid={`builder-add-rest-${index}`}
+            onClick={() =>
+              onChange({
+                ...block,
+                subExercises: [...subs, newRestSubExercise(30)],
+              })
+            }
+          >
+            <Plus size={13} />
+            Rest
+          </Button>
           <Button variant="outline" type="button" size="sm" onClick={onAddBlockAfter}>
             <Plus size={13} />
             Block
@@ -3510,6 +3478,14 @@ export function WorkoutBuilderPanel({
       return { ...prev, blocks: next };
     });
     setInlineAdder(null);
+  };
+
+  const handleAddRestBlockAt = (insertAtIndex: number) => {
+    setForm((prev) => {
+      const next = [...prev.blocks];
+      next.splice(insertAtIndex, 0, newRestBlock(60, "Rest"));
+      return { ...prev, blocks: next };
+    });
   };
 
   const handleAddQuickExerciseToWorkout = (exerciseName: string, createdExercise?: Exercise) => {
@@ -3853,6 +3829,24 @@ export function WorkoutBuilderPanel({
                     }}
                   />
                   {renderAdjacentSlot(blockIdx + 1)}
+                  {blockIdx < form.blocks.length - 1 &&
+                    !isRestBlock(block) &&
+                    !isRestBlock(form.blocks[blockIdx + 1]!) && (
+                      <div
+                        className="builder-rest-divider"
+                        data-testid={`builder-rest-divider-${blockIdx}`}
+                      >
+                        <button
+                          type="button"
+                          className="builder-rest-divider-btn"
+                          aria-label={`Insert rest between block ${blockIdx + 1} and block ${blockIdx + 2}`}
+                          onClick={() => handleAddRestBlockAt(blockIdx + 1)}
+                        >
+                          <Plus size={11} />
+                          Rest
+                        </button>
+                      </div>
+                    )}
                 </div>
               ))}
             </>
@@ -3896,6 +3890,15 @@ export function WorkoutBuilderPanel({
               onClick={() => setInlineAdder("exercise")}
             >
               + Exercise
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="builder-add-block-rest"
+              onClick={() => handleAddRestBlockAt(form.blocks.length)}
+            >
+              + Block Rest
             </Button>
           </div>
         )}
